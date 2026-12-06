@@ -1,0 +1,12 @@
+[package]
+name = "sweep-application"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sweep-domain = { path = "../sweep-domain" }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+uuid.workspace = true

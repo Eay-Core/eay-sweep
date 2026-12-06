@@ -1,0 +1,60 @@
+use async_trait::async_trait;
+use std::path::{Path, PathBuf};
+use sweep_domain::entities::action_plan::{ActionPlan, ActionStep};
+use sweep_domain::error::DomainError;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+
+    #[error("Filesystem operation failed: {0}")]
+    Io(String),
+
+    #[error("AI Agent communication failed: {0}")]
+    Agent(String),
+
+    #[error("Persistence error: {0}")]
+    Storage(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified_unix: i64,
+    pub is_dir: bool,
+}
+
+#[async_trait]
+pub trait FileScannerPort: Send + Sync {
+    async fn scan_directory(&self, root: &Path) -> Result<Vec<ScannedFile>, AppError>;
+}
+
+#[async_trait]
+pub trait ContentHasherPort: Send + Sync {
+    async fn hash_partial(&self, path: &Path) -> Result<String, AppError>;
+    async fn hash_full(&self, path: &Path) -> Result<String, AppError>;
+}
+
+#[async_trait]
+pub trait FileOperationPort: Send + Sync {
+    async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError>;
+}
+
+#[async_trait]
+pub trait AiAgentPort: Send + Sync {
+    async fn generate_action_plan(
+        &self,
+        prompt: &str,
+        context_summary: &str,
+    ) -> Result<ActionPlan, AppError>;
+}
+
+#[async_trait]
+pub trait HistoryRepoPort: Send + Sync {
+    async fn record_executed_plan(&self, plan: &ActionPlan) -> Result<(), AppError>;
+    async fn get_plan_for_rollback(&self, plan_id: Uuid) -> Result<Option<ActionPlan>, AppError>;
+}

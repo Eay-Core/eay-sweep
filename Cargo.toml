@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sweep-domain",
+    "crates/sweep-application",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["EAY Corp"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+async-trait = "0.1"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
