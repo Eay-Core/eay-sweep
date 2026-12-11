@@ -1,3 +1,4 @@
+use crate::use_cases::analyze_disk::DirSummary;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::action_plan::{ActionPlan, ActionStep};
@@ -31,6 +32,11 @@ pub struct ScannedFile {
 #[async_trait]
 pub trait FileScannerPort: Send + Sync {
     async fn scan_directory(&self, root: &Path) -> Result<Vec<ScannedFile>, AppError>;
+
+    /// Blocking: walks `root` and folds it bottom-up into one [`DirSummary`], built with
+    /// [`DirSummary::root`] / [`DirSummary::add_file`] / [`DirSummary::add_dir`] /
+    /// [`DirSummary::merge`]. Never holds the full file list. Run it off the async executor.
+    fn summarize_directory(&self, root: &Path, top_files: usize) -> Result<DirSummary, AppError>;
 }
 
 #[async_trait]

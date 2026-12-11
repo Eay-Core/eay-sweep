@@ -1984,6 +1984,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "jwalk",
+ "rayon",
  "sweep-application",
  "sweep-domain",
  "tokio",
