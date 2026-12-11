@@ -2,7 +2,7 @@ use crate::worker::Status;
 use crate::*;
 use eayui_components::{
     AlertDialog, BadgeTone, Button, ButtonVariant, Checkbox, CheckboxState, ControlSize,
-    ScrollArea, Spinner, StatTile, TreemapCanvas, TreemapItem, TreemapTone, ui,
+    ScrollArea, Spinner, StatTile, TreemapCanvas, TreemapItem, TreemapTone, VirtualList, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
@@ -12,6 +12,7 @@ const SCROLL_PAGE: u64 = 1;
 const SCROLL_JUNK: u64 = 2;
 const SCROLL_FILES: u64 = 3;
 const TREEMAP_CELLS: usize = 24;
+const JUNK_ROW_H: f32 = 44.0;
 const TONES: [TreemapTone; 4] = [
     TreemapTone::Accent,
     TreemapTone::Success,
@@ -163,17 +164,19 @@ fn report_view(
             if r.junk.is_empty() {
                 Text("No junk folders found here.", color: c.text_muted, size: t.type_scale.small)
             } else {
-                ScrollArea(SCROLL_JUNK, 240.0, children: [
-                    for (i, j) in r.junk.iter().enumerate() {
-                        Checkbox(
+                // Only the visible rows are built; a home scan can find thousands of junk dirs.
+                VirtualList(r.junk.len(), JUNK_ROW_H, 240.0, SCROLL_JUNK, |a: &mut UiArena, t: &EayTheme, i: usize| {
+                    let j = &r.junk[i];
+                    ui!(a, t =>
+                        Container(h: JUNK_ROW_H, w_full, child: Checkbox(
                             if app.selected.contains(&j.path) { CheckboxState::Checked } else { CheckboxState::Unchecked },
                             label: rel(&j.path),
                             description: format!("{} · {}", j.kind.label(), format_bytes(j.bytes)),
                             anim_id: i as u64,
                             on_click: ACT_JUNK_BASE + i as u64,
-                        )
-                    }
-                ])
+                        ))
+                    )
+                })
             }
         ])
     );
