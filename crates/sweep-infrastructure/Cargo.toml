@@ -1,0 +1,15 @@
+[package]
+name = "sweep-infrastructure"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sweep-domain = { path = "../sweep-domain" }
+sweep-application = { path = "../sweep-application" }
+tokio.workspace = true
+async-trait.workspace = true
+jwalk = "0.9.0"
+trash = "5.4.0"
+
+[dev-dependencies]
+uuid.workspace = true

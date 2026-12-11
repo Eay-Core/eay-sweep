@@ -9,7 +9,7 @@ This document specifies the MCP / Tool Calling interface exposed by `eay-sweep` 
 1. **Read-Only Exploration:** The `eay-core` agent inspects the target directory using strictly read-only tools (`sweep_scan_summary`, `sweep_find_duplicates`, `sweep_inspect_metadata`).
 2. **Plan Proposal (`sweep_propose_action_plan`):** Instead of calling `move` or `delete` directly, the agent emits a structured `ActionPlan` containing ordered `ActionStep` items.
 3. **Domain Validation (`SafetyGuard`):** `eay-sweep` validates every source and destination path against protected OS/user paths (`/System`, `C:\Windows`, `~/.ssh`, `.git` internals). Any violation immediately rejects the plan.
-4. **User Dry-Run Approval:** The Tauri UI renders a visual diff (`Before -> After`, total space reclaimed, risk level). Execution only proceeds upon explicit user confirmation.
+4. **User Dry-Run Approval:** The eayui desktop UI renders a visual diff (`Before -> After`, total space reclaimed, risk level). Execution only proceeds upon explicit user confirmation.
 5. **Transactional Execution & Audit Log:** Each executed step is recorded in SQLite with its inverse operation so the user can trigger a 1-click rollback.
 
 ---

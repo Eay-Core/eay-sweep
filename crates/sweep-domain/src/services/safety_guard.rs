@@ -16,13 +16,8 @@ impl SafetyGuard {
         "C:\\Program Files",
     ];
 
-    const SENSITIVE_SEGMENTS: &'static [&'static str] = &[
-        ".ssh",
-        ".gnupg",
-        ".aws",
-        ".kube",
-        "Keychains",
-    ];
+    const SENSITIVE_SEGMENTS: &'static [&'static str] =
+        &[".ssh", ".gnupg", ".aws", ".kube", "Keychains"];
 
     pub fn validate_path(path: &Path) -> Result<(), DomainError> {
         if path.parent().is_none() {

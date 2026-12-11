@@ -1,0 +1,129 @@
+use crate::ports::{AppError, FileOperationPort};
+use std::path::PathBuf;
+use std::sync::Arc;
+use sweep_domain::entities::action_plan::{ActionOperation, ActionPlan, ActionStep, RiskLevel};
+use sweep_domain::entities::scan_report::JunkCandidate;
+use sweep_domain::services::safety_guard::SafetyGuard;
+use uuid::Uuid;
+
+/// Result of a junk clean: what went to the Trash and what failed (per item).
+#[derive(Debug, Default)]
+pub struct CleanOutcome {
+    pub trashed: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
+    pub reclaimed_bytes: u64,
+}
+
+/// Moves selected junk directories to the OS Trash through a validated [`ActionPlan`].
+pub struct CleanJunkUseCase {
+    executor: Arc<dyn FileOperationPort>,
+}
+
+impl CleanJunkUseCase {
+    pub fn new(executor: Arc<dyn FileOperationPort>) -> Self {
+        Self { executor }
+    }
+
+    /// Validates the whole plan with [`SafetyGuard`] before touching anything; a single
+    /// protected path rejects the plan. Individual step failures are reported, not fatal.
+    pub async fn execute(&self, candidates: &[JunkCandidate]) -> Result<CleanOutcome, AppError> {
+        let plan = plan_trash(candidates);
+        SafetyGuard::validate_plan(&plan)?;
+
+        let mut outcome = CleanOutcome::default();
+        for (step, candidate) in plan.steps.iter().zip(candidates) {
+            match self.executor.execute_step(step).await {
+                Ok(()) => {
+                    outcome.trashed.push(step.source_path.clone());
+                    outcome.reclaimed_bytes += candidate.bytes;
+                }
+                Err(e) => outcome
+                    .failed
+                    .push((step.source_path.clone(), e.to_string())),
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+/// Builds a Trash-only [`ActionPlan`] for the given junk candidates.
+pub fn plan_trash(candidates: &[JunkCandidate]) -> ActionPlan {
+    ActionPlan {
+        plan_id: Uuid::new_v4(),
+        summary: format!("Move {} junk folder(s) to Trash", candidates.len()),
+        estimated_reclaimed_bytes: candidates.iter().map(|c| c.bytes).sum(),
+        steps: candidates
+            .iter()
+            .map(|c| ActionStep {
+                step_id: Uuid::new_v4(),
+                operation: ActionOperation::Trash,
+                source_path: c.path.clone(),
+                destination_path: None,
+                risk_level: RiskLevel::Safe,
+                reason: format!("Regenerable {}", c.kind.label()),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+    use sweep_domain::services::junk::JunkKind;
+
+    #[derive(Default)]
+    struct FakeExecutor {
+        executed: Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait]
+    impl FileOperationPort for FakeExecutor {
+        async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError> {
+            if step.source_path.ends_with("locked") {
+                return Err(AppError::Io("permission denied".into()));
+            }
+            self.executed.lock().unwrap().push(step.source_path.clone());
+            Ok(())
+        }
+    }
+
+    fn junk(p: &str, bytes: u64) -> JunkCandidate {
+        JunkCandidate {
+            path: PathBuf::from(p),
+            kind: JunkKind::NodeModules,
+            bytes,
+        }
+    }
+
+    #[tokio::test]
+    async fn trashes_items_and_reports_per_item_failures() {
+        let exec = Arc::new(FakeExecutor::default());
+        let uc = CleanJunkUseCase::new(exec.clone());
+        let out = uc
+            .execute(&[
+                junk("/Users/a/web/node_modules", 40),
+                junk("/Users/a/locked", 9),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(out.trashed, [PathBuf::from("/Users/a/web/node_modules")]);
+        assert_eq!(out.reclaimed_bytes, 40);
+        assert_eq!(out.failed.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn protected_path_rejects_whole_plan_before_any_mutation() {
+        let exec = Arc::new(FakeExecutor::default());
+        let uc = CleanJunkUseCase::new(exec.clone());
+        let res = uc
+            .execute(&[
+                junk("/Users/a/web/node_modules", 1),
+                junk("/Users/a/.ssh/node_modules", 1),
+            ])
+            .await;
+        assert!(matches!(res, Err(AppError::Domain(_))));
+        assert!(exec.executed.lock().unwrap().is_empty());
+    }
+}

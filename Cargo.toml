@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/sweep-domain",
     "crates/sweep-application",
+    "crates/sweep-infrastructure",
+    "crates/sweep-desktop",
 ]
 
 [workspace.package]
