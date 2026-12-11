@@ -6,7 +6,7 @@ This document defines the technical architecture for **`eay-sweep`**, a desktop 
 
 ## 1. Architectural Philosophy & Principles
 
-1. **The Dependency Rule:** Source code dependencies must only point inward (`Presentation / Infrastructure` -> `Application` -> `Domain`). The `Domain` layer must remain completely agnostic of Tauri, SQLite, HTTP, or OS-specific APIs.
+1. **The Dependency Rule:** Source code dependencies must only point inward (`Presentation / Infrastructure` -> `Application` -> `Domain`). The `Domain` layer must remain completely agnostic of the UI toolkit, SQLite, HTTP, or OS-specific APIs.
 2. **Zero-Cost Abstractions & Parallelism:** CPU- and I/O-intensive workloads—such as filesystem traversal, hashing (BLAKE3), and junk signature matching—execute in parallel within the `Infrastructure` layer using `rayon` and `jwalk`, never blocking the `tokio` async runtime or the UI thread.
 3. **Safety-First Execution:** Every destructive or mutating operation (bulk deletion, file moves, or AI-driven batch renames) must pass through a dry-run preview, a trash-first fallback, and a transactional audit log to guarantee 1-click rollback.
 4. **Core-Native AI Integration:** `eay-sweep` does not manage LLM providers or routing directly. Instead, it acts as a domain-specific tool host and client connected to the `eay-core` daemon via an infrastructure adapter.
@@ -18,7 +18,7 @@ This document defines the technical architecture for **`eay-sweep`**, a desktop 
 ```text
 +-----------------------------------------------------------------------+
 |                     PRESENTATION / INTERFACE LAYER                    |
-|        (Tauri IPC Commands, Event Emitters, CLI Entrypoint)           |
+|        (eayui views, action handlers, CLI Entrypoint)                 |
 +-----------------------------------+-----------------------------------+
                                     | Invokes Use Cases (DTOs)
                                     v
@@ -98,21 +98,12 @@ eay-sweep/
 │   │       └── persistence/
 │   │           └── sqlite_repo.rs  # SQLite (sqlx) for hash caching & undo history
 │   │
-│   └── sweep-desktop/              # [LAYER 4] Tauri v2 App (Presentation Layer)
-│       ├── Cargo.toml
-│       ├── tauri.conf.json
+│   └── sweep-desktop/              # [LAYER 4] eayui GPU App (Presentation Layer), binary `eay-sweep`
+│       ├── Cargo.toml              # eayui-core / eayui-components via local path deps
 │       └── src/
-│           ├── main.rs
-│           ├── state.rs            # AppState (Composition Root via Arc<dyn Port>)
-│           ├── commands/           # Tauri #[tauri::command] handlers
-│           │   ├── mod.rs
-│           │   ├── scan_cmd.rs
-│           │   ├── clean_cmd.rs
-│           │   └── agent_cmd.rs
-│           └── events/             # Real-time progress streaming (Tauri IPC Channel)
-│               └── progress.rs
-│
-└── ui/                             # Frontend (React / Svelte / Solid + TypeScript)
+│           ├── main.rs             # SweepApp (EayApp impl): state, action routing, composition root
+│           ├── worker.rs           # Background thread + tokio runtime; shared Status + progress counter
+│           └── view.rs             # `ui!` views: header, stats, treemap, junk list, largest files
 ```
 
 ---
@@ -120,7 +111,7 @@ eay-sweep/
 ## 4. Layer-by-Layer Breakdown
 
 ### Layer 1: `sweep-domain` (Core Business Rules)
-* **Allowed Dependencies:** Pure Rust standard library and lightweight value utilities (`serde`, `thiserror`, `chrono`, `uuid`). **Strictly forbidden:** `tokio`, `sqlx`, `tauri`, `reqwest`, or direct `std::fs` mutations.
+* **Allowed Dependencies:** Pure Rust standard library and lightweight value utilities (`serde`, `thiserror`, `chrono`, `uuid`). **Strictly forbidden:** `tokio`, `sqlx`, `eayui`, `reqwest`, or direct `std::fs` mutations.
 * **Responsibilities:**
   * Defines core domain models: `FileNode`, `DuplicateGroup`, `JunkItem`, and `ActionPlan`.
   * Enforces hardcoded security invariants via `SafetyGuard` to block operations against critical OS or sensitive user paths (`/`, `C:\Windows`, `/System`, `~/.ssh`, etc.) before touching the filesystem.
@@ -143,16 +134,16 @@ eay-sweep/
   * **SQLite Persistence:** Caches computed file hashes keyed by `(path, mtime, size)` so subsequent scans finish near-instantly, and persists reversible operation logs for **1-Click Undo / Rollback**.
 
 ### Layer 4: `sweep-desktop` (Presentation & Composition Root)
-* **Allowed Dependencies:** `tauri`, plus all internal workspace crates (`domain`, `application`, `infrastructure`).
+* **Allowed Dependencies:** `eayui-core`, `eayui-components`, plus all internal workspace crates (`domain`, `application`, `infrastructure`).
 * **Responsibilities:**
-  * **Composition Root (`state.rs`):** The single place where concrete infrastructure adapters are instantiated and injected into application use cases via `Arc<dyn Port>`.
-  * **Thin Controllers:** Handlers inside `commands/` must contain zero business logic. Their sole job is to deserialize IPC payloads, invoke the corresponding use case, stream progress events via `tauri::ipc::Channel`, and map `AppError` into user-friendly error responses.
+  * **Composition Root (`worker.rs`):** The single place where concrete infrastructure adapters are instantiated and injected into application use cases via `Arc<dyn Port>`.
+  * **Thin Controllers:** `on_action` handlers must contain zero business logic. Their sole job is to invoke the corresponding use case on the background worker, expose progress through shared state that `view()` reads each frame, and map `AppError` into user-friendly messages. Pure Rust GPU UI: no webview, no IPC.
 
 ---
 
 ## 5. Dependency Injection Pattern (Composition Root)
 
-Example wiring inside `crates/sweep-desktop/src/state.rs`:
+Example wiring inside `crates/sweep-desktop/src/worker.rs`:
 
 ```rust
 use std::sync::Arc;
@@ -198,7 +189,7 @@ impl AppState {
 
 | Concern | Recommended Crate | Rationale |
 | :--- | :--- | :--- |
-| **Desktop Shell** | `tauri` (v2) | Lightweight native OS integration with `ipc::Channel` support for streaming scan progress. |
+| **Desktop UI** | `eayui` (wgpu + winit) | In-house pure Rust GPU UI: no webview or IPC layer; the UI reads scan progress straight from shared state. |
 | **Directory Traversal** | `jwalk` + `rayon` | Outperforms standard `walkdir` via parallelized `readdir` workers. |
 | **File Hashing** | `blake3` | SIMD-accelerated, multi-threaded cryptographic hashing ideal for large media deduplication. |
 | **Safe Deletion** | `trash` | Cross-platform native trash integration (macOS Trash, Windows Recycle Bin, Linux XDG). |

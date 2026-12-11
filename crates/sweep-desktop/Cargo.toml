@@ -1,0 +1,16 @@
+[package]
+name = "sweep-desktop"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "eay-sweep"
+path = "src/main.rs"
+
+[dependencies]
+sweep-domain = { path = "../sweep-domain" }
+sweep-application = { path = "../sweep-application" }
+sweep-infrastructure = { path = "../sweep-infrastructure" }
+eayui-core = { path = "../../../eayui/crates/eayui-core" }
+eayui-components = { path = "../../../eayui/crates/eayui-components" }
+tokio.workspace = true

@@ -29,7 +29,7 @@ This document outlines the core feature pillars and phased release roadmap for *
 ### Phase 1: Foundation & Core Engine (MVP)
 * **Goal:** Deliver a stable desktop application for fast disk analysis and safe manual cleanup.
 * **Deliverables:**
-  * Cargo Workspace setup (`sweep-domain`, `sweep-application`, `sweep-infrastructure`, `sweep-desktop` with Tauri v2).
+  * Cargo Workspace setup (`sweep-domain`, `sweep-application`, `sweep-infrastructure`, `sweep-desktop` with eayui).
   * Parallel directory scanner (`jwalk`) with real-time progress streaming to the UI.
   * `SafetyGuard` domain validation and `OsCleaner` (move-to-trash).
   * Core UI: Storage Tree View, Top Largest Files, and Quick Junk Cleaner.
