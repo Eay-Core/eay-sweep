@@ -2,14 +2,14 @@ mod files;
 mod junk;
 mod overview;
 
-use crate::worker::Status;
+use crate::worker::RootState;
 use crate::*;
 use eayui_components::{
     AlertDialog, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize, IconKind, Navbar,
     Sidebar, SidebarGroup, SidebarItem, Spinner, Toast, ToastTone, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
@@ -19,22 +19,21 @@ const SIDEBAR_W: f32 = 232.0;
 /// Dashboard shell: sidebar navigation, navbar (breadcrumb + scan), scrolling page body.
 pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let status = app.worker.status();
-    let report = match &*status {
-        Status::Ready { report, .. } => Some(&**report),
+    let state = app.worker.state(&app.root);
+    let running = app.worker.running();
+    let report = match &state {
+        RootState::Ready { report, .. } => Some(&**report),
         _ => None,
     };
-    let sidebar = sidebar(app, status.busy(), report, arena, t);
-    let navbar = navbar(app, &status, arena, t);
+    let sidebar = sidebar(app, &running, report, arena, t);
+    let navbar = navbar(app, &state, arena, t);
     let (title, subtitle) = page_meta(app.page);
-    let content = match (app.page, &*status) {
+    let content = match (app.page, report) {
         (PAGE_DUPLICATES | PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
-        (_, Status::Ready { report, .. }) => match app.page {
-            PAGE_JUNK => junk::view(app, report, arena, t),
-            PAGE_FILES => files::view(report, arena, t),
-            _ => overview::view(report, arena, t),
-        },
-        (_, status) => status_view(app, status, arena, t),
+        (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
+        (PAGE_FILES, Some(r)) => files::view(r, arena, t),
+        (_, Some(r)) => overview::view(r, arena, t),
+        (_, None) => status_view(app, &state, arena, t),
     };
     let confirm = match report {
         Some(r) if app.confirm_open => {
@@ -46,12 +45,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         }
         _ => None,
     };
-    let toast = match &*status {
-        Status::Ready {
-            notice: Some(n), ..
-        } if !app.toast_dismissed => Some(n),
-        _ => None,
-    };
+    let toast = app.worker.notice().filter(|n| n.id > app.dismissed_notice);
     ui!(arena, t =>
         Row(w_full, h_full, bg: c.canvas, children: [
             // The sidebar is a free-height card; a stretching row makes it fill the window.
@@ -70,7 +64,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             if let Some(n) = toast {
                 Container(absolute, inset: (None, Some(t.space.lg), Some(t.space.lg), None), z_index: 300, child: Toast(
                     if n.ok { "Cleaned" } else { "Cleaned with errors" },
-                    n.text.as_str(),
+                    n.text,
                     tone: if n.ok { ToastTone::Success } else { ToastTone::Warning },
                     on_dismiss: ACT_TOAST_DISMISS,
                     width: 360.0,
@@ -111,7 +105,7 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
 
 fn sidebar(
     app: &SweepApp,
-    busy: bool,
+    running: &[PathBuf],
     report: Option<&ScanReport>,
     arena: &mut UiArena,
     t: &EayTheme,
@@ -131,10 +125,29 @@ fn sidebar(
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            SidebarItem::new(root_label(r), *r == app.root, ACT_ROOT_BASE + i as u64)
-                .icon(IconKind::Folder)
+            let item = SidebarItem::new(root_label(r), *r == app.root, ACT_ROOT_BASE + i as u64)
+                .icon(IconKind::Folder);
+            if running.contains(r) {
+                item.badge("…")
+            } else {
+                item
+            }
         })
         .collect();
+    // A folder reached by drilling in or the breadcrumb is shown too while it is current.
+    if !app.roots.contains(&app.root) {
+        let item = SidebarItem::new(
+            root_label(&app.root),
+            true,
+            ACT_PAGE_BASE + PAGE_OVERVIEW as u64,
+        )
+        .icon(IconKind::Folder);
+        locations.push(if running.contains(&app.root) {
+            item.badge("…")
+        } else {
+            item
+        });
+    }
     locations.push(SidebarItem::new("Choose folder…", false, ACT_PICK_FOLDER).icon(IconKind::Plus));
     let groups = [
         SidebarGroup::new(
@@ -156,6 +169,11 @@ fn sidebar(
         ),
     ];
     let collapsed = app.sidebar_collapsed;
+    let jobs = match running.len() {
+        0 => "Storage manager".to_string(),
+        1 => "1 job running…".to_string(),
+        n => format!("{n} jobs running…"),
+    };
     let footer = match report {
         Some(r) if !collapsed => format!("{} on disk", format_bytes(r.total_bytes)),
         _ => String::new(),
@@ -173,7 +191,7 @@ fn sidebar(
                 if !collapsed {
                     Column(children: [
                         Text("eay-sweep", weight: SemiBold),
-                        Text(if busy { "Working…" } else { "Storage manager" }, size: t.type_scale.caption, color: c.text_muted),
+                        Text(jobs, size: t.type_scale.caption, color: c.text_muted),
                     ])
                 }
             ]),
@@ -182,9 +200,8 @@ fn sidebar(
     )
 }
 
-fn navbar(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let busy = status.busy();
-    let scanning = matches!(status, Status::Scanning(_));
+fn navbar(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let c = &t.colors;
     let crumbs: Vec<&Path> = app.root.ancestors().collect();
     let last = crumbs.len() - 1;
     let crumbs: Vec<BreadcrumbItem> = crumbs
@@ -193,34 +210,48 @@ fn navbar(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) ->
         .enumerate()
         .map(|(i, p)| {
             let label = root_label(p);
-            if i == last || busy {
+            if i == last {
                 BreadcrumbItem::current(label)
             } else {
                 BreadcrumbItem::link(label, ACT_CRUMB_BASE + i as u64)
             }
         })
         .collect();
-    let c = &t.colors;
-    let scanned = match status {
-        Status::Ready { scanned_at, .. } => ago(*scanned_at),
-        _ => String::new(),
-    };
-    let action = if scanning {
-        ui!(arena, t => Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: ACT_CANCEL_SCAN))
-    } else {
-        ui!(arena, t =>
-            Row(gap: t.space.sm, items_center, children: [
-                Text(scanned, size: t.type_scale.caption, color: c.text_muted),
-                Button(
-                    if matches!(status, Status::Ready { .. }) { "Rescan" } else { "Scan" },
-                    variant: ButtonVariant::Primary,
-                    size: ControlSize::Sm,
-                    loading: busy,
-                    disabled: busy,
-                    on_click: ACT_SCAN,
-                ),
-            ])
-        )
+    let action = match state {
+        RootState::Scanning { .. }
+        | RootState::Ready {
+            rescanning: Some(_),
+            ..
+        } => {
+            let info = match state {
+                RootState::Ready {
+                    rescanning: Some(n),
+                    ..
+                } => format!("Rescanning… {} entries", fmt_count(*n)),
+                _ => String::new(),
+            };
+            ui!(arena, t =>
+                Row(gap: t.space.sm, items_center, children: [
+                    Text(info, size: t.type_scale.caption, color: c.text_muted),
+                    Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: ACT_CANCEL_SCAN),
+                ])
+            )
+        }
+        RootState::Cleaning { .. } => ui!(arena, t =>
+            Button("Cleaning…", variant: ButtonVariant::Primary, size: ControlSize::Sm, loading: true, disabled: true)
+        ),
+        _ => {
+            let (label, scanned) = match state {
+                RootState::Ready { scanned_at, .. } => ("Rescan", ago(*scanned_at)),
+                _ => ("Scan", String::new()),
+            };
+            ui!(arena, t =>
+                Row(gap: t.space.sm, items_center, children: [
+                    Text(scanned, size: t.type_scale.caption, color: c.text_muted),
+                    Button(label, variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: ACT_SCAN),
+                ])
+            )
+        }
     };
     ui!(arena, t =>
         Navbar(
@@ -232,39 +263,28 @@ fn navbar(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) ->
     )
 }
 
-/// Idle / scanning / failed states for pages that need a report.
-fn status_view(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+/// Scanning / cleaning / failed / idle states for pages that need a report.
+fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let body = match status {
-        Status::Scanning(started) | Status::Cleaning(started) => {
-            let what = if matches!(status, Status::Cleaning(_)) {
-                "Moving to Trash"
-            } else {
-                "Scanning"
-            };
-            ui!(arena, t =>
-                Column(gap: t.space.sm, children: [
-                    Row(gap: t.space.sm, items_center, children: [
-                        Spinner(),
-                        Text(format!("{what} {}", app.root.display()), weight: SemiBold),
-                    ]),
-                    Text(
-                        format!("{} entries · {}s", fmt_count(app.worker.progress()), started.elapsed().as_secs()),
-                        color: c.text_muted,
-                        size: t.type_scale.small,
-                        family: Mono,
-                    ),
-                ])
-            )
+    let body = match state {
+        RootState::Scanning { started, entries } => progress(
+            arena,
+            t,
+            format!("Scanning {}", app.root.display()),
+            *entries,
+            *started,
+        ),
+        RootState::Cleaning { started } => {
+            progress(arena, t, "Moving to Trash".to_string(), 0, *started)
         }
-        Status::Failed(err) => {
+        RootState::Failed(err) => {
             ui!(arena, t => Text(format!("Scan failed: {err}"), color: c.danger))
         }
         _ => {
-            let cancelled = matches!(status, Status::Idle { cancelled: true });
+            let cancelled = matches!(state, RootState::Cancelled);
             ui!(arena, t =>
                 Column(gap: t.space.sm, children: [
-                    Text(if cancelled { "Scan cancelled." } else { "Pick a location, then press Scan." }, weight: SemiBold),
+                    Text(if cancelled { "Scan cancelled." } else { "Press Scan to analyze this folder." }, weight: SemiBold),
                     Text(
                         "eay-sweep only reads until you confirm. Junk goes to the Trash, so it can be restored.",
                         color: c.text_muted,
@@ -275,6 +295,39 @@ fn status_view(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayThem
         }
     };
     card(arena, t, "Scan", body)
+}
+
+fn progress(
+    arena: &mut UiArena,
+    t: &EayTheme,
+    what: String,
+    entries: u64,
+    started: std::time::Instant,
+) -> NodeId {
+    let c = &t.colors;
+    let detail = if entries > 0 {
+        format!(
+            "{} entries · {}s",
+            fmt_count(entries),
+            started.elapsed().as_secs()
+        )
+    } else {
+        format!("{}s", started.elapsed().as_secs())
+    };
+    ui!(arena, t =>
+        Column(gap: t.space.sm, children: [
+            Row(gap: t.space.sm, items_center, children: [
+                Spinner(),
+                Text(what, weight: SemiBold),
+            ]),
+            Text(detail, color: c.text_muted, size: t.type_scale.small, family: Mono),
+            Text(
+                "Runs in the background: switch pages or folders and come back any time.",
+                color: c.text_muted,
+                size: t.type_scale.caption,
+            ),
+        ])
+    )
 }
 
 fn coming_soon(page: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {

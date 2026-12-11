@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport};
 use sweep_domain::services::junk::JunkKind;
-use worker::{Status, Worker};
+use worker::{RootState, Worker};
 
 pub const ACT_SCAN: ActionId = 1;
 pub const ACT_CANCEL_SCAN: ActionId = 2;
@@ -47,7 +47,8 @@ pub struct SweepApp {
     page: usize,
     sidebar_collapsed: bool,
     expanded: HashSet<JunkKind>,
-    toast_dismissed: bool,
+    /// Id of the last toast the user closed.
+    dismissed_notice: u64,
 }
 
 impl SweepApp {
@@ -68,13 +69,13 @@ impl SweepApp {
             theme: EayTheme::default(),
             root,
             roots,
-            worker: Worker::new(),
+            worker: Worker::default(),
             selected: HashSet::new(),
             confirm_open: false,
             page: PAGE_OVERVIEW,
             sidebar_collapsed: false,
             expanded: HashSet::new(),
-            toast_dismissed: false,
+            dismissed_notice: 0,
         };
         // An explicit folder argument means "scan this now".
         if arg.is_some() {
@@ -83,33 +84,28 @@ impl SweepApp {
         app
     }
 
-    fn scan(&mut self, root: PathBuf) {
-        if self.worker.status().busy() {
-            return;
-        }
-        self.root = root;
-        self.selected.clear();
-        self.expanded.clear();
+    /// Starts a fresh background scan of the current folder (no-op if one is running).
+    fn rescan(&self) {
         self.worker.scan(self.root.clone());
     }
 
-    /// Navigates to `root`: shows its cached report, or scans it the first time.
+    /// Navigates to `root`. Never blocks: other scans keep running in the background, and
+    /// a folder without a report yet gets its own background scan.
     fn open(&mut self, root: PathBuf) {
-        if self.worker.status().busy() {
-            return;
-        }
-        if self.worker.open_cached(&root) {
-            self.root = root;
+        if root != self.root {
             self.selected.clear();
             self.expanded.clear();
-        } else {
-            self.scan(root);
+            self.confirm_open = false;
+        }
+        self.root = root;
+        if !self.worker.has_result(&self.root) {
+            self.worker.scan(self.root.clone());
         }
     }
 
     fn with_report<T>(&self, f: impl FnOnce(&ScanReport) -> T) -> Option<T> {
-        match &*self.worker.status() {
-            Status::Ready { report, .. } => Some(f(report)),
+        match self.worker.state(&self.root) {
+            RootState::Ready { report, .. } => Some(f(&report)),
             _ => None,
         }
     }
@@ -170,8 +166,8 @@ impl EayApp for SweepApp {
     fn on_action(&mut self, action: ActionId) {
         let index = |base: ActionId| (action - base) as usize;
         match action {
-            ACT_SCAN => self.scan(self.root.clone()),
-            ACT_CANCEL_SCAN => self.worker.cancel(),
+            ACT_SCAN => self.rescan(),
+            ACT_CANCEL_SCAN => self.worker.cancel(&self.root),
             ACT_PICK_FOLDER => self.pick_folder(),
             ACT_TRASH_OPEN => self.confirm_open = !self.selected.is_empty(),
             ACT_TRASH_CANCEL => self.confirm_open = false,
@@ -180,7 +176,6 @@ impl EayApp for SweepApp {
                 let items = self.selected_junk();
                 self.selected.clear();
                 if !items.is_empty() {
-                    self.toast_dismissed = false;
                     self.worker.clean(self.root.clone(), items);
                 }
             }
@@ -189,7 +184,9 @@ impl EayApp for SweepApp {
                 self.selected = all.unwrap_or_default();
             }
             ACT_SELECT_NONE => self.selected.clear(),
-            ACT_TOAST_DISMISS => self.toast_dismissed = true,
+            ACT_TOAST_DISMISS => {
+                self.dismissed_notice = self.worker.notice().map_or(0, |n| n.id);
+            }
             ACT_SIDEBAR_TOGGLE => self.sidebar_collapsed = !self.sidebar_collapsed,
             a if (ACT_PAGE_BASE..ACT_PAGE_BASE + PAGE_COUNT as u64).contains(&a) => {
                 self.page = index(ACT_PAGE_BASE)

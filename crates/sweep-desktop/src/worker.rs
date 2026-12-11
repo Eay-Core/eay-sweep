@@ -12,119 +12,183 @@ use sweep_infrastructure::scanner::JwalkScanner;
 use sweep_infrastructure::trash_executor::TrashExecutor;
 
 /// Result message of a clean, shown as a toast. `ok` is false when some items failed.
+#[derive(Clone)]
 pub struct Notice {
+    pub id: u64,
     pub text: String,
     pub ok: bool,
 }
 
-/// What the background worker is doing; read by the UI every frame.
-pub enum Status {
-    Idle {
-        cancelled: bool,
+/// What the UI shows for one folder. A snapshot: holding it never blocks the worker.
+#[derive(Clone)]
+pub enum RootState {
+    Idle,
+    Scanning {
+        started: Instant,
+        entries: u64,
     },
-    Scanning(Instant),
-    Cleaning(Instant),
+    Cleaning {
+        started: Instant,
+    },
+    /// `rescanning` is the live entry count while a fresh scan of this folder runs.
     Ready {
         report: Arc<ScanReport>,
         scanned_at: SystemTime,
-        notice: Option<Notice>,
+        rescanning: Option<u64>,
     },
     Failed(String),
+    Cancelled,
 }
 
-impl Status {
-    pub fn busy(&self) -> bool {
-        matches!(self, Status::Scanning(_) | Status::Cleaning(_))
-    }
+enum Job {
+    Scanning {
+        started: Instant,
+        scanner: JwalkScanner,
+    },
+    Cleaning {
+        started: Instant,
+    },
 }
 
-/// Finished scans by root, so revisiting a folder is instant.
-type Cache = HashMap<PathBuf, (Arc<ScanReport>, SystemTime)>;
+enum Outcome {
+    Ready(Arc<ScanReport>, SystemTime),
+    Failed(String),
+    Cancelled,
+}
 
-/// Runs scans/cleans on a background thread so the UI thread never blocks.
+#[derive(Default)]
+struct Shared {
+    jobs: HashMap<PathBuf, Job>,
+    results: HashMap<PathBuf, Outcome>,
+    notice: Option<Notice>,
+}
+
+/// Runs scans and cleans on background threads, any number at once, one per folder.
+/// The UI never waits on it: it reads [`RootState`] snapshots each frame.
+#[derive(Default)]
 pub struct Worker {
-    status: Arc<Mutex<Status>>,
-    scanner: JwalkScanner,
-    cache: Arc<Mutex<Cache>>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl Worker {
-    pub fn new() -> Self {
-        Self {
-            status: Arc::new(Mutex::new(Status::Idle { cancelled: false })),
-            scanner: JwalkScanner::default(),
-            cache: Arc::default(),
+    pub fn state(&self, root: &Path) -> RootState {
+        let s = lock(&self.shared);
+        let ready = match s.results.get(root) {
+            Some(Outcome::Ready(report, at)) => Some((report.clone(), *at)),
+            _ => None,
+        };
+        match (s.jobs.get(root), ready) {
+            (Some(Job::Cleaning { started }), _) => RootState::Cleaning { started: *started },
+            (Some(Job::Scanning { scanner, .. }), Some((report, scanned_at))) => RootState::Ready {
+                report,
+                scanned_at,
+                rescanning: Some(scanner.progress.load(Ordering::Relaxed)),
+            },
+            (Some(Job::Scanning { started, scanner }), None) => RootState::Scanning {
+                started: *started,
+                entries: scanner.progress.load(Ordering::Relaxed),
+            },
+            (None, Some((report, scanned_at))) => RootState::Ready {
+                report,
+                scanned_at,
+                rescanning: None,
+            },
+            (None, None) => match s.results.get(root) {
+                Some(Outcome::Failed(e)) => RootState::Failed(e.clone()),
+                Some(Outcome::Cancelled) => RootState::Cancelled,
+                _ => RootState::Idle,
+            },
         }
     }
 
-    /// Shows the cached report for `root` if there is one; returns false when a scan is needed.
-    pub fn open_cached(&self, root: &Path) -> bool {
-        let Some((report, scanned_at)) = lock(&self.cache).get(root).cloned() else {
-            return false;
-        };
-        let mut status = self.status();
-        if status.busy() {
-            return true;
-        }
-        *status = Status::Ready {
-            report,
-            scanned_at,
-            notice: None,
-        };
-        true
+    /// Folders with a scan or clean in progress.
+    pub fn running(&self) -> Vec<PathBuf> {
+        lock(&self.shared).jobs.keys().cloned().collect()
     }
 
-    pub fn status(&self) -> MutexGuard<'_, Status> {
-        lock(&self.status)
+    pub fn has_result(&self, root: &Path) -> bool {
+        matches!(
+            lock(&self.shared).results.get(root),
+            Some(Outcome::Ready(..))
+        )
     }
 
-    pub fn progress(&self) -> u64 {
-        self.scanner.progress.load(Ordering::Relaxed)
+    pub fn notice(&self) -> Option<Notice> {
+        lock(&self.shared).notice.clone()
     }
 
+    /// Starts a background scan of `root` unless one is already running for it.
     pub fn scan(&self, root: PathBuf) {
-        self.spawn(Status::Scanning(Instant::now()), root, Vec::new());
+        let scanner = JwalkScanner::default();
+        {
+            let mut s = lock(&self.shared);
+            if s.jobs.contains_key(&root) {
+                return;
+            }
+            let job = Job::Scanning {
+                started: Instant::now(),
+                scanner: scanner.clone(),
+            };
+            s.jobs.insert(root.clone(), job);
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let outcome = run(analyze(&root, &scanner)).unwrap_or_else(|e| Err(e.to_string()));
+            let mut s = lock(&shared);
+            s.jobs.remove(&root);
+            let outcome = match outcome {
+                Ok(report) => Outcome::Ready(Arc::new(report), SystemTime::now()),
+                // A cancelled rescan keeps the previous report.
+                Err(_) if scanner.cancel.load(Ordering::Relaxed) => match s.results.remove(&root) {
+                    Some(prev @ Outcome::Ready(..)) => prev,
+                    _ => Outcome::Cancelled,
+                },
+                Err(e) => Outcome::Failed(e),
+            };
+            s.results.insert(root, outcome);
+        });
     }
 
-    /// Stops a running scan; the status falls back to `Idle { cancelled: true }`.
-    pub fn cancel(&self) {
-        self.scanner.cancel.store(true, Ordering::Relaxed);
+    /// Stops the scan running for `root`, if any.
+    pub fn cancel(&self, root: &Path) {
+        if let Some(Job::Scanning { scanner, .. }) = lock(&self.shared).jobs.get(root) {
+            scanner.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Trashes `items`, then rescans `root` so the report reflects the freed space.
     pub fn clean(&self, root: PathBuf, items: Vec<JunkCandidate>) {
-        // Sizes change for the cleaned folder, everything above it and everything inside it.
-        lock(&self.cache).retain(|k, _| !(k.starts_with(&root) || root.starts_with(k)));
-        self.spawn(Status::Cleaning(Instant::now()), root, items);
-    }
-
-    fn spawn(&self, start: Status, root: PathBuf, items: Vec<JunkCandidate>) {
         {
-            let mut status = self.status();
-            if status.busy() {
+            let mut s = lock(&self.shared);
+            if s.jobs.contains_key(&root) {
                 return;
             }
-            *status = start;
+            // Sizes change for the cleaned folder, everything above it and everything inside it.
+            s.results
+                .retain(|k, _| !(k.starts_with(&root) || root.starts_with(k)));
+            s.jobs.insert(
+                root.clone(),
+                Job::Cleaning {
+                    started: Instant::now(),
+                },
+            );
         }
-        self.scanner.cancel.store(false, Ordering::Relaxed);
-        let status = self.status.clone();
-        let cache = self.cache.clone();
-        let scanner = self.scanner.clone();
+        let shared = self.shared.clone();
+        let worker = Worker {
+            shared: shared.clone(),
+        };
         std::thread::spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => return *lock(&status) = Status::Failed(e.to_string()),
-            };
-            let result = rt.block_on(async {
-                let notice = if items.is_empty() {
-                    None
-                } else {
-                    let out = CleanJunkUseCase::new(Arc::new(TrashExecutor))
-                        .execute(&items)
-                        .await?;
+            let result = run(async {
+                CleanJunkUseCase::new(Arc::new(TrashExecutor))
+                    .execute(&items)
+                    .await
+                    .map_err(|e| e.to_string())
+            });
+            let mut s = lock(&shared);
+            s.jobs.remove(&root);
+            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
+            s.notice = Some(match result.and_then(|r| r) {
+                Ok(out) => {
                     let mut text = format!(
                         "Moved {} folder(s) to Trash, freed {}.",
                         out.trashed.len(),
@@ -137,36 +201,79 @@ impl Worker {
                             path.display()
                         );
                     }
-                    *lock(&status) = Status::Scanning(Instant::now());
-                    Some(Notice {
+                    Notice {
+                        id,
                         text,
                         ok: out.failed.is_empty(),
-                    })
-                };
-                let report = Arc::new(
-                    AnalyzeDiskUseCase::new(Arc::new(scanner.clone()))
-                        .analyze(&root)
-                        .await?,
-                );
-                let scanned_at = SystemTime::now();
-                lock(&cache).insert(root.clone(), (report.clone(), scanned_at));
-                Ok::<_, AppError>(Status::Ready {
-                    report,
-                    scanned_at,
-                    notice,
-                })
-            });
-            *lock(&status) = match result {
-                Ok(s) => s,
-                Err(_) if scanner.cancel.load(Ordering::Relaxed) => {
-                    Status::Idle { cancelled: true }
+                    }
                 }
-                Err(e) => Status::Failed(e.to_string()),
-            };
+                Err(e) => Notice {
+                    id,
+                    text: format!("Nothing was moved: {e}"),
+                    ok: false,
+                },
+            });
+            drop(s);
+            worker.scan(root);
         });
     }
 }
 
+async fn analyze(root: &Path, scanner: &JwalkScanner) -> Result<ScanReport, String> {
+    AnalyzeDiskUseCase::new(Arc::new(scanner.clone()))
+        .analyze(root)
+        .await
+        .map_err(|e: AppError| e.to_string())
+}
+
+/// Runs a future on a fresh current-thread runtime (each job has its own thread).
+fn run<T>(f: impl std::future::Future<Output = T>) -> Result<T, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(rt.block_on(f))
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_idle(w: &Worker) {
+        for _ in 0..500 {
+            if w.running().is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("worker did not finish");
+    }
+
+    #[test]
+    fn scans_run_in_background_per_folder() {
+        let base = std::env::temp_dir().join(format!("sweep-worker-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("f.txt"), [1u8; 10]).unwrap();
+
+        let w = Worker::default();
+        w.scan(a.clone());
+        w.scan(b.clone());
+        w.scan(a.clone()); // already running: ignored
+        wait_idle(&w);
+        std::fs::remove_dir_all(&base).unwrap();
+
+        assert!(
+            matches!(w.state(&a), RootState::Ready { ref report, .. } if report.file_count == 1)
+        );
+        assert!(
+            matches!(w.state(&b), RootState::Ready { ref report, .. } if report.file_count == 0)
+        );
+        assert!(matches!(w.state(&base), RootState::Idle));
+    }
 }

@@ -46,6 +46,8 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
         .filter(|g| !g.items.is_empty())
         .collect();
     let (n_sel, sel_bytes) = selection(app, r);
+    // The worker ignores a clean while this folder is still being (re)scanned.
+    let busy = app.worker.running().contains(&app.root);
 
     let body = ui!(arena, t =>
         Column(w_full, gap: t.space.md, children: [
@@ -62,7 +64,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
                         if n_sel == 0 { "Move to Trash".to_string() } else { format!("Move {n_sel} to Trash · {}", format_bytes(sel_bytes)) },
                         variant: ButtonVariant::Danger,
                         size: ControlSize::Sm,
-                        disabled: n_sel == 0,
+                        disabled: n_sel == 0 || busy,
                         on_click: ACT_TRASH_OPEN,
                     ),
                 ]),
