@@ -89,8 +89,8 @@ impl SweepApp {
             roots.push(h.clone());
             roots.extend(["Downloads", "Documents", "Developer"].map(|d| h.join(d)));
         }
-        roots.retain(|p| p.is_dir());
-        roots.dedup();
+        let mut seen = HashSet::new();
+        roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
         let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
         let app = Self {
             theme: EayTheme::default(),

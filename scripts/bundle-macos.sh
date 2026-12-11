@@ -33,5 +33,9 @@ PLIST
 
 # Ad-hoc signature. shortcut: privacy grants are tied to the signature, so macOS may ask
 # again after a rebuild; sign with a Developer ID once the app is distributed.
-codesign --force --sign - "$app"
+# Ad-hoc by default. macOS ties a Full Disk Access grant to the signature, and an ad-hoc
+# signature changes on every build; sign with a real identity to keep the grant, e.g.
+#   SIGN_IDENTITY="Apple Development: Name (TEAMID)" ./scripts/bundle-macos.sh
+# (list them with: security find-identity -v -p codesigning)
+codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
 echo "$app"

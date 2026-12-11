@@ -2,6 +2,7 @@ mod dupes;
 mod files;
 mod history;
 mod junk;
+mod kit;
 mod overview;
 mod trash;
 
@@ -35,7 +36,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let content = match (app.page, report) {
         (PAGE_DUPLICATES, _) => dupes::view(app, arena, t),
         (PAGE_HISTORY, _) => history::view(app, arena, t),
-        (PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
+        (PAGE_ORGANIZE, _) => coming_soon(arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
         (PAGE_FILES, Some(r)) => files::view(r, arena, t),
@@ -152,7 +153,9 @@ fn sidebar(
         SidebarItem::new(label, app.page == page, ACT_PAGE_BASE + page as u64).icon(icon)
     };
     let mut junk = item("Junk", PAGE_JUNK, IconKind::Sparkles);
-    if let Some(r) = report {
+    if let Some(r) = report
+        && !r.junk.is_empty()
+    {
         junk = junk.badge(format_bytes(r.junk.iter().map(|j| j.bytes).sum()));
     }
     let mut trash_item = item("Trash", PAGE_TRASH, IconKind::Close);
@@ -322,36 +325,58 @@ fn navbar(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTheme) 
 
 /// Scanning / cleaning / failed / idle states for pages that need a report.
 fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let c = &t.colors;
-    let body = match state {
-        RootState::Scanning { started, entries } => progress(
-            arena,
-            t,
-            format!("Scanning {}", app.root.display()),
-            *entries,
-            *started,
-        ),
+    let folder = root_label(&app.root);
+    match state {
+        RootState::Scanning { started, entries } => {
+            let body = progress(
+                arena,
+                t,
+                format!("Scanning {}", app.root.display()),
+                *entries,
+                *started,
+            );
+            kit::panel(
+                arena,
+                t,
+                "Scanning",
+                "Reading sizes; nothing is changed.",
+                None,
+                body,
+            )
+        }
         RootState::Cleaning { started } => {
-            progress(arena, t, "Moving to Trash".to_string(), 0, *started)
+            let body = progress(arena, t, "Moving to Trash".to_string(), 0, *started);
+            kit::panel(arena, t, "Cleaning", "", None, body)
         }
         RootState::Failed(err) => {
-            ui!(arena, t => Text(format!("Scan failed: {err}"), color: c.danger))
+            let retry = ui!(arena, t => Button("Try again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_SCAN));
+            kit::empty(
+                arena,
+                t,
+                IconKind::AlertTriangle,
+                "Scan failed",
+                err,
+                vec![retry],
+            )
         }
         _ => {
             let cancelled = matches!(state, RootState::Cancelled);
-            ui!(arena, t =>
-                Column(gap: t.space.sm, children: [
-                    Text(if cancelled { "Scan cancelled." } else { "Press Scan to analyze this folder." }, weight: SemiBold),
-                    Text(
-                        "eay-sweep only reads until you confirm. Junk goes to the Trash, so it can be restored.",
-                        color: c.text_muted,
-                        size: t.type_scale.small,
-                    ),
-                ])
+            let scan = ui!(arena, t => Button(format!("Scan {folder}"), variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: ACT_SCAN));
+            let pick = ui!(arena, t => Button("Choose another folder…", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: ACT_PICK_FOLDER));
+            kit::empty(
+                arena,
+                t,
+                IconKind::Search,
+                if cancelled {
+                    "Scan cancelled"
+                } else {
+                    "See where your space goes"
+                },
+                "eay-sweep only reads until you confirm. Anything you clean goes to the Trash and can be undone.",
+                vec![scan, pick],
             )
         }
-    };
-    card(arena, t, "Scan", body)
+    }
 }
 
 fn progress(
@@ -399,35 +424,21 @@ fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str) -> NodeId {
                 ),
                 tone: BadgeTone::Warning,
             ),
-            Button("Open Full Disk Access settings", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_OPEN_FDA),
+            Row(children: [
+                Button("Open Full Disk Access settings", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_OPEN_FDA),
+            ]),
         ])
     )
 }
 
-fn coming_soon(page: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let c = &t.colors;
-    let phase = if page == PAGE_ORGANIZE {
-        "Phase 3"
-    } else {
-        "Phase 2"
-    };
-    let body = ui!(arena, t =>
-        Column(gap: t.space.sm, children: [
-            Text(format!("Planned for {phase} of the roadmap."), weight: SemiBold),
-            Text("This page will fill in when the feature ships.", color: c.text_muted, size: t.type_scale.small),
-        ])
-    );
-    card(arena, t, "Coming soon", body)
-}
-
-/// Card container used by every page section.
-fn card(arena: &mut UiArena, t: &EayTheme, title: &str, body: NodeId) -> NodeId {
-    let c = &t.colors;
-    ui!(arena, t =>
-        Column(w_full, gap: t.space.sm, p: t.space.md, bg: c.surface, border: (1.0, c.border), rounded: t.radius.lg, children: [
-            Text(title, weight: SemiBold),
-            body,
-        ])
+fn coming_soon(arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    kit::empty(
+        arena,
+        t,
+        IconKind::Sparkles,
+        "AI Organize is on the way",
+        "Planned for Phase 3: describe how you want a folder tidied, review the proposed moves, then apply or undo them.",
+        Vec::new(),
     )
 }
 
