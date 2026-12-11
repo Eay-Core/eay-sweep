@@ -20,7 +20,8 @@ pub const ACT_TRASH_CONFIRM: ActionId = 6;
 pub const ACT_SELECT_ALL: ActionId = 7;
 pub const ACT_SELECT_NONE: ActionId = 8;
 pub const ACT_TOAST_DISMISS: ActionId = 9;
-pub const ACT_TAB_BASE: ActionId = 20;
+pub const ACT_SIDEBAR_TOGGLE: ActionId = 10;
+pub const ACT_PAGE_BASE: ActionId = 20;
 pub const ACT_ROOT_BASE: ActionId = 100;
 pub const ACT_DRILL_BASE: ActionId = 200;
 pub const ACT_CRUMB_BASE: ActionId = 300;
@@ -28,9 +29,13 @@ pub const ACT_GROUP_TOGGLE_BASE: ActionId = 400;
 pub const ACT_GROUP_EXPAND_BASE: ActionId = 500;
 pub const ACT_JUNK_BASE: ActionId = 10_000;
 
-pub const TAB_OVERVIEW: usize = 0;
-pub const TAB_JUNK: usize = 1;
-pub const TAB_FILES: usize = 2;
+pub const PAGE_OVERVIEW: usize = 0;
+pub const PAGE_JUNK: usize = 1;
+pub const PAGE_FILES: usize = 2;
+pub const PAGE_DUPLICATES: usize = 3;
+pub const PAGE_HISTORY: usize = 4;
+pub const PAGE_ORGANIZE: usize = 5;
+const PAGE_COUNT: usize = 6;
 
 pub struct SweepApp {
     theme: EayTheme,
@@ -39,7 +44,8 @@ pub struct SweepApp {
     worker: Worker,
     selected: HashSet<PathBuf>,
     confirm_open: bool,
-    tab: usize,
+    page: usize,
+    sidebar_collapsed: bool,
     expanded: HashSet<JunkKind>,
     toast_dismissed: bool,
 }
@@ -65,7 +71,8 @@ impl SweepApp {
             worker: Worker::new(),
             selected: HashSet::new(),
             confirm_open: false,
-            tab: TAB_OVERVIEW,
+            page: PAGE_OVERVIEW,
+            sidebar_collapsed: false,
             expanded: HashSet::new(),
             toast_dismissed: false,
         };
@@ -169,7 +176,10 @@ impl EayApp for SweepApp {
             }
             ACT_SELECT_NONE => self.selected.clear(),
             ACT_TOAST_DISMISS => self.toast_dismissed = true,
-            a if (ACT_TAB_BASE..ACT_TAB_BASE + 3).contains(&a) => self.tab = index(ACT_TAB_BASE),
+            ACT_SIDEBAR_TOGGLE => self.sidebar_collapsed = !self.sidebar_collapsed,
+            a if (ACT_PAGE_BASE..ACT_PAGE_BASE + PAGE_COUNT as u64).contains(&a) => {
+                self.page = index(ACT_PAGE_BASE)
+            }
             a if (ACT_ROOT_BASE..ACT_DRILL_BASE).contains(&a) => {
                 if let Some(r) = self.roots.get(index(ACT_ROOT_BASE)).cloned() {
                     self.scan(r);

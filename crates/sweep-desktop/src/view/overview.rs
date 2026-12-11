@@ -1,6 +1,6 @@
-use super::{card, rel};
+use super::{card, fmt_count, plural, rel};
 use crate::ACT_DRILL_BASE;
-use eayui_components::{TreemapCanvas, TreemapItem, TreemapTone, ui};
+use eayui_components::{BadgeTone, StatTile, TreemapCanvas, TreemapItem, TreemapTone, ui};
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
@@ -16,7 +16,8 @@ const TONES: [TreemapTone; 3] = [
 /// Treemap of the root's children plus a ranked, clickable list (small cells get no label).
 pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let avail = (arena.viewport_width - 2.0 * t.space.lg).max(320.0);
+    let avail =
+        (arena.viewport_width - super::SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg).max(320.0);
     let side_by_side = avail >= 900.0;
     let map_w = if side_by_side { avail * 0.6 } else { avail } - 2.0 * t.space.md;
     let has_library = r
@@ -85,7 +86,20 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     );
     let list = card(arena, t, "Biggest items", list);
 
-    if side_by_side {
+    let junk_total: u64 = r.junk.iter().map(|j| j.bytes).sum();
+    let stats = ui!(arena, t =>
+        Row(w_full, gap: t.space.md, wrap, children: [
+            StatTile("On disk", format_bytes(r.total_bytes)),
+            StatTile("Files", fmt_count(r.file_count)),
+            StatTile("Folders", fmt_count(r.dir_count)),
+            StatTile(
+                "Reclaimable junk",
+                format_bytes(junk_total),
+                tag: (plural(r.junk.len() as u64, "folder"), BadgeTone::Warning),
+            ),
+        ])
+    );
+    let body = if side_by_side {
         ui!(arena, t =>
             Row(w_full, gap: t.space.md, items_start, children: [
                 Container(w: avail * 0.6, child: treemap),
@@ -94,5 +108,6 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         )
     } else {
         ui!(arena, t => Column(w_full, gap: t.space.md, children: [treemap, list]))
-    }
+    };
+    ui!(arena, t => Column(w_full, gap: t.space.lg, children: [stats, body]))
 }

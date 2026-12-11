@@ -1,4 +1,4 @@
-use super::{card, rel, selection};
+use super::{card, plural, rel, selection};
 use crate::*;
 use eayui_components::{
     Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, VirtualList, ui,
@@ -85,7 +85,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
                         Checkbox(
                             state,
                             label: g.kind.label(),
-                            description: format!("{} folders · {}", g.items.len(), format_bytes(g.bytes)),
+                            description: format!("{} · {}", plural(g.items.len() as u64, "folder"), format_bytes(g.bytes)),
                             anim_id: 1_000_000 + g.k as u64,
                             on_click: ACT_GROUP_TOGGLE_BASE + g.k as u64,
                         ),

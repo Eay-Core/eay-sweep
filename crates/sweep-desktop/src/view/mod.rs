@@ -5,8 +5,8 @@ mod overview;
 use crate::worker::Status;
 use crate::*;
 use eayui_components::{
-    AlertDialog, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize,
-    Spinner, StatTile, Tabs, Toast, ToastTone, ui,
+    AlertDialog, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize, IconKind, Navbar,
+    Sidebar, SidebarGroup, SidebarItem, Spinner, Toast, ToastTone, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use std::path::Path;
@@ -14,55 +14,31 @@ use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
 const SCROLL_PAGE: u64 = 1;
+const SIDEBAR_W: f32 = 232.0;
 
+/// Dashboard shell: sidebar navigation, navbar (breadcrumb + scan), scrolling page body.
 pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let status = app.worker.status();
-    let header = header(app, &status, arena, t);
-    let body = match &*status {
-        Status::Idle { cancelled } => ui!(arena, t =>
-            Column(gap: t.space.sm, children: [
-                Text(if *cancelled { "Scan cancelled." } else { "Pick a folder, then press Scan." }, weight: SemiBold),
-                Text(
-                    "eay-sweep only reads until you confirm. Junk goes to the Trash, so it can be restored.",
-                    color: c.text_muted,
-                    size: t.type_scale.small,
-                ),
-            ])
-        ),
-        Status::Scanning(started) | Status::Cleaning(started) => {
-            let what = if matches!(*status, Status::Cleaning(_)) {
-                "Moving to Trash"
-            } else {
-                "Scanning"
-            };
-            ui!(arena, t =>
-                Column(gap: t.space.sm, children: [
-                    Row(gap: t.space.sm, items_center, children: [
-                        Spinner(),
-                        Text(format!("{what} {}", app.root.display()), weight: SemiBold),
-                    ]),
-                    Text(
-                        format!(
-                            "{} entries · {}s",
-                            fmt_count(app.worker.progress()),
-                            started.elapsed().as_secs()
-                        ),
-                        color: c.text_muted,
-                        size: t.type_scale.small,
-                        family: Mono,
-                    ),
-                ])
-            )
-        }
-        Status::Failed(err) => {
-            ui!(arena, t => Text(format!("Scan failed: {err}"), color: c.danger))
-        }
-        Status::Ready { report, .. } => report_view(app, report, arena, t),
+    let report = match &*status {
+        Status::Ready { report, .. } => Some(report),
+        _ => None,
     };
-    let confirm = match &*status {
-        Status::Ready { report, .. } if app.confirm_open => {
-            let (n, bytes) = selection(app, report);
+    let sidebar = sidebar(app, status.busy(), report, arena, t);
+    let navbar = navbar(app, &status, arena, t);
+    let (title, subtitle) = page_meta(app.page);
+    let content = match (app.page, &*status) {
+        (PAGE_DUPLICATES | PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
+        (_, Status::Ready { report, .. }) => match app.page {
+            PAGE_JUNK => junk::view(app, report, arena, t),
+            PAGE_FILES => files::view(report, arena, t),
+            _ => overview::view(report, arena, t),
+        },
+        (_, status) => status_view(app, status, arena, t),
+    };
+    let confirm = match report {
+        Some(r) if app.confirm_open => {
+            let (n, bytes) = selection(app, r);
             Some(format!(
                 "{n} folder(s), {}. They stay in the Trash until you empty it; tools rebuild them on the next build or install.",
                 format_bytes(bytes)
@@ -77,9 +53,20 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         _ => None,
     };
     ui!(arena, t =>
-        Column(w_full, h_full, bg: c.canvas, children: [
-            header,
-            Column(w_full, grow: 1.0, gap: t.space.lg, p: t.space.lg, scroll_y: SCROLL_PAGE, children: [body]),
+        Row(w_full, h_full, bg: c.canvas, children: [
+            // The sidebar is a free-height card; a stretching row makes it fill the window.
+            Row(h_full, items_stretch, p: t.space.sm, child: sidebar),
+            Column(grow: 1.0, min_w: 0.0, h_full, children: [
+                navbar,
+                // min_h(0) lets the flex child shrink to the window instead of its content height.
+                Column(w_full, grow: 1.0, min_h: 0.0, clip, gap: t.space.lg, p: t.space.lg, scroll_y: SCROLL_PAGE, children: [
+                    Column(gap: t.space.xs, children: [
+                        Text(title, size: t.type_scale.title, weight: Bold),
+                        Text(subtitle, color: c.text_muted, size: t.type_scale.small),
+                    ]),
+                    content,
+                ]),
+            ]),
             if let Some(n) = toast {
                 Container(absolute, inset: (None, Some(t.space.lg), Some(t.space.lg), None), z_index: 300, child: Toast(
                     if n.ok { "Cleaned" } else { "Cleaned with errors" },
@@ -102,8 +89,100 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     )
 }
 
-fn header(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+fn page_meta(page: usize) -> (&'static str, &'static str) {
+    match page {
+        PAGE_JUNK => (
+            "Junk",
+            "Build output and dependency folders your tools can recreate.",
+        ),
+        PAGE_FILES => (
+            "Largest files",
+            "The biggest individual files in this folder.",
+        ),
+        PAGE_DUPLICATES => ("Duplicates", "Find identical files and keep one copy."),
+        PAGE_HISTORY => ("History & Undo", "Every cleanup, reversible in one click."),
+        PAGE_ORGANIZE => (
+            "AI Organize",
+            "An agent proposes a tidier folder structure for you to approve.",
+        ),
+        _ => ("Overview", "Where the space in this folder goes."),
+    }
+}
+
+fn sidebar(
+    app: &SweepApp,
+    busy: bool,
+    report: Option<&ScanReport>,
+    arena: &mut UiArena,
+    t: &EayTheme,
+) -> NodeId {
     let c = &t.colors;
+    let item = |label: &'static str, page: usize, icon: IconKind| {
+        SidebarItem::new(label, app.page == page, ACT_PAGE_BASE + page as u64).icon(icon)
+    };
+    let mut junk = item("Junk", PAGE_JUNK, IconKind::Sparkles);
+    if let Some(r) = report {
+        junk = junk.badge(format_bytes(r.junk.iter().map(|j| j.bytes).sum()));
+    }
+    let soon =
+        |label: &'static str, page: usize, icon: IconKind| item(label, page, icon).badge("Soon");
+    let mut locations: Vec<SidebarItem> = app
+        .roots
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            SidebarItem::new(root_label(r), *r == app.root, ACT_ROOT_BASE + i as u64)
+                .icon(IconKind::Folder)
+        })
+        .collect();
+    locations.push(SidebarItem::new("Choose folder…", false, ACT_PICK_FOLDER).icon(IconKind::Plus));
+    let groups = [
+        SidebarGroup::new(
+            "Analyze",
+            [
+                item("Overview", PAGE_OVERVIEW, IconKind::Grid),
+                item("Largest files", PAGE_FILES, IconKind::File),
+            ],
+        ),
+        SidebarGroup::new("Clean", [junk]),
+        SidebarGroup::new("Locations", locations),
+        SidebarGroup::new(
+            "Coming soon",
+            [
+                soon("Duplicates", PAGE_DUPLICATES, IconKind::Copy),
+                soon("History & Undo", PAGE_HISTORY, IconKind::Clock),
+                soon("AI Organize", PAGE_ORGANIZE, IconKind::Sparkles),
+            ],
+        ),
+    ];
+    let collapsed = app.sidebar_collapsed;
+    let footer = match report {
+        Some(r) if !collapsed => format!("{} on disk", format_bytes(r.total_bytes)),
+        _ => String::new(),
+    };
+    ui!(arena, t =>
+        Sidebar(
+            groups,
+            id: 0x5357_4545_5001,
+            width: SIDEBAR_W,
+            collapsed: collapsed,
+            header: Row(gap: t.space.sm, items_center, p: t.space.xs, children: [
+                Container(w: 28.0, h: 28.0, rounded: t.radius.md, bg: c.accent, items_center, justify_center, child:
+                    Text("es", size: t.type_scale.small, weight: Bold, color: c.on_accent)
+                ),
+                if !collapsed {
+                    Column(children: [
+                        Text("eay-sweep", weight: SemiBold),
+                        Text(if busy { "Working…" } else { "Storage manager" }, size: t.type_scale.caption, color: c.text_muted),
+                    ])
+                }
+            ]),
+            footer: Container(p: t.space.xs, child: Text(footer, size: t.type_scale.caption, color: c.text_muted)),
+        )
+    )
+}
+
+fn navbar(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let busy = status.busy();
     let scanning = matches!(status, Status::Scanning(_));
     let crumbs: Vec<&Path> = app.root.ancestors().collect();
@@ -121,67 +200,85 @@ fn header(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) ->
             }
         })
         .collect();
-    ui!(arena, t =>
-        Row(w_full, items_center, justify_between, wrap, gap: t.space.md, p: t.space.lg, bg: c.surface, border: (1.0, c.border), children: [
-            Column(gap: t.space.xs, children: [
-                Text("eay-sweep", size: t.type_scale.title, weight: Bold),
-                Breadcrumb(crumbs, separator: "›"),
-            ]),
-            Row(gap: t.space.sm, items_center, wrap, children: [
-                for (i, r) in app.roots.iter().enumerate() {
-                    Button(
-                        root_label(r),
-                        variant: if *r == app.root { ButtonVariant::Secondary } else { ButtonVariant::Ghost },
-                        size: ControlSize::Sm,
-                        disabled: busy,
-                        on_click: ACT_ROOT_BASE + i as u64,
-                    )
-                }
-                Button("Choose folder…", variant: ButtonVariant::Outline, size: ControlSize::Sm, disabled: busy, on_click: ACT_PICK_FOLDER),
-                if scanning {
-                    Button("Cancel", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: ACT_CANCEL_SCAN)
-                } else {
-                    Button("Scan", variant: ButtonVariant::Primary, size: ControlSize::Sm, loading: busy, disabled: busy, on_click: ACT_SCAN)
-                }
-            ]),
-        ])
-    )
-}
-
-fn report_view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let junk_total: u64 = r.junk.iter().map(|j| j.bytes).sum();
-    let tabs = [
-        ("Overview".to_string(), ACT_TAB_BASE),
-        (
-            format!("Junk · {}", format_bytes(junk_total)),
-            ACT_TAB_BASE + 1,
-        ),
-        ("Largest files".to_string(), ACT_TAB_BASE + 2),
-    ];
-    let content = match app.tab {
-        TAB_JUNK => junk::view(app, r, arena, t),
-        TAB_FILES => files::view(r, arena, t),
-        _ => overview::view(r, arena, t),
+    let action = if scanning {
+        ui!(arena, t => Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: ACT_CANCEL_SCAN))
+    } else {
+        ui!(arena, t =>
+            Button("Scan", variant: ButtonVariant::Primary, size: ControlSize::Sm, loading: busy, disabled: busy, on_click: ACT_SCAN)
+        )
     };
     ui!(arena, t =>
-        Column(w_full, gap: t.space.lg, children: [
-            Row(w_full, gap: t.space.md, wrap, children: [
-                StatTile("On disk", format_bytes(r.total_bytes)),
-                StatTile("Files", fmt_count(r.file_count)),
-                StatTile("Folders", fmt_count(r.dir_count)),
-                StatTile(
-                    "Reclaimable junk",
-                    format_bytes(junk_total),
-                    tag: (format!("{} folders", fmt_count(r.junk.len() as u64)), BadgeTone::Warning),
-                ),
-            ]),
-            Tabs(tabs, app.tab),
-            content,
-        ])
+        Navbar(
+            height: 52.0,
+            on_toggle_sidebar: ACT_SIDEBAR_TOGGLE,
+            left: [Breadcrumb(crumbs, separator: "›")],
+            right: [action],
+        )
     )
 }
 
-/// Card container used by every tab section.
+/// Idle / scanning / failed states for pages that need a report.
+fn status_view(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let c = &t.colors;
+    let body = match status {
+        Status::Scanning(started) | Status::Cleaning(started) => {
+            let what = if matches!(status, Status::Cleaning(_)) {
+                "Moving to Trash"
+            } else {
+                "Scanning"
+            };
+            ui!(arena, t =>
+                Column(gap: t.space.sm, children: [
+                    Row(gap: t.space.sm, items_center, children: [
+                        Spinner(),
+                        Text(format!("{what} {}", app.root.display()), weight: SemiBold),
+                    ]),
+                    Text(
+                        format!("{} entries · {}s", fmt_count(app.worker.progress()), started.elapsed().as_secs()),
+                        color: c.text_muted,
+                        size: t.type_scale.small,
+                        family: Mono,
+                    ),
+                ])
+            )
+        }
+        Status::Failed(err) => {
+            ui!(arena, t => Text(format!("Scan failed: {err}"), color: c.danger))
+        }
+        _ => {
+            let cancelled = matches!(status, Status::Idle { cancelled: true });
+            ui!(arena, t =>
+                Column(gap: t.space.sm, children: [
+                    Text(if cancelled { "Scan cancelled." } else { "Pick a location, then press Scan." }, weight: SemiBold),
+                    Text(
+                        "eay-sweep only reads until you confirm. Junk goes to the Trash, so it can be restored.",
+                        color: c.text_muted,
+                        size: t.type_scale.small,
+                    ),
+                ])
+            )
+        }
+    };
+    card(arena, t, "Scan", body)
+}
+
+fn coming_soon(page: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let c = &t.colors;
+    let phase = if page == PAGE_ORGANIZE {
+        "Phase 3"
+    } else {
+        "Phase 2"
+    };
+    let body = ui!(arena, t =>
+        Column(gap: t.space.sm, children: [
+            Text(format!("Planned for {phase} of the roadmap."), weight: SemiBold),
+            Text("This page will fill in when the feature ships.", color: c.text_muted, size: t.type_scale.small),
+        ])
+    );
+    card(arena, t, "Coming soon", body)
+}
+
+/// Card container used by every page section.
 fn card(arena: &mut UiArena, t: &EayTheme, title: &str, body: NodeId) -> NodeId {
     let c = &t.colors;
     ui!(arena, t =>
@@ -208,6 +305,11 @@ fn root_label(p: &Path) -> String {
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// `1 folder`, `2,048 folders`.
+fn plural(n: u64, noun: &str) -> String {
+    format!("{} {noun}{}", fmt_count(n), if n == 1 { "" } else { "s" })
 }
 
 /// `2307772` -> `2,307,772`.
