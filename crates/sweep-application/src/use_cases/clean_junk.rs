@@ -14,7 +14,25 @@ pub struct CleanOutcome {
     pub reclaimed_bytes: u64,
 }
 
-/// Moves selected junk directories to the OS Trash through a validated [`ActionPlan`].
+/// Something to move to the Trash: a junk folder or a duplicate file.
+#[derive(Debug, Clone)]
+pub struct TrashItem {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub reason: String,
+}
+
+impl From<&JunkCandidate> for TrashItem {
+    fn from(c: &JunkCandidate) -> Self {
+        Self {
+            path: c.path.clone(),
+            bytes: c.bytes,
+            reason: format!("Regenerable {}", c.kind.label()),
+        }
+    }
+}
+
+/// Moves selected items to the OS Trash through a validated [`ActionPlan`].
 pub struct CleanJunkUseCase {
     executor: Arc<dyn FileOperationPort>,
 }
@@ -26,7 +44,7 @@ impl CleanJunkUseCase {
 
     /// Validates the whole plan with [`SafetyGuard`] before touching anything; a single
     /// protected path rejects the plan. Individual step failures are reported, not fatal.
-    pub async fn execute(&self, candidates: &[JunkCandidate]) -> Result<CleanOutcome, AppError> {
+    pub async fn execute(&self, candidates: &[TrashItem]) -> Result<CleanOutcome, AppError> {
         let plan = plan_trash(candidates);
         SafetyGuard::validate_plan(&plan)?;
 
@@ -46,11 +64,11 @@ impl CleanJunkUseCase {
     }
 }
 
-/// Builds a Trash-only [`ActionPlan`] for the given junk candidates.
-pub fn plan_trash(candidates: &[JunkCandidate]) -> ActionPlan {
+/// Builds a Trash-only [`ActionPlan`] for the given items.
+pub fn plan_trash(candidates: &[TrashItem]) -> ActionPlan {
     ActionPlan {
         plan_id: Uuid::new_v4(),
-        summary: format!("Move {} junk folder(s) to Trash", candidates.len()),
+        summary: format!("Move {} item(s) to Trash", candidates.len()),
         estimated_reclaimed_bytes: candidates.iter().map(|c| c.bytes).sum(),
         steps: candidates
             .iter()
@@ -60,7 +78,7 @@ pub fn plan_trash(candidates: &[JunkCandidate]) -> ActionPlan {
                 source_path: c.path.clone(),
                 destination_path: None,
                 risk_level: RiskLevel::Safe,
-                reason: format!("Regenerable {}", c.kind.label()),
+                reason: c.reason.clone(),
             })
             .collect(),
     }
@@ -89,12 +107,12 @@ mod tests {
         }
     }
 
-    fn junk(p: &str, bytes: u64) -> JunkCandidate {
-        JunkCandidate {
+    fn junk(p: &str, bytes: u64) -> TrashItem {
+        TrashItem::from(&JunkCandidate {
             path: PathBuf::from(p),
             kind: JunkKind::NodeModules,
             bytes,
-        }
+        })
     }
 
     #[tokio::test]

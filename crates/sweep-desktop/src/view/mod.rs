@@ -1,9 +1,10 @@
+mod dupes;
 mod files;
 mod junk;
 mod overview;
 mod trash;
 
-use crate::worker::RootState;
+use crate::worker::{DupState, RootState};
 use crate::*;
 use eayui_components::{
     AlertBanner, AlertDialog, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant,
@@ -31,7 +32,8 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let navbar = navbar(app, &state, arena, t);
     let (title, subtitle) = page_meta(app.page);
     let content = match (app.page, report) {
-        (PAGE_DUPLICATES | PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
+        (PAGE_DUPLICATES, _) => dupes::view(app, arena, t),
+        (PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
         (PAGE_FILES, Some(r)) => files::view(r, arena, t),
@@ -48,6 +50,14 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         }
         _ => None,
     };
+    let dup_confirm = app.dup_confirm_open.then(|| {
+        let n = app.selected_dups();
+        format!(
+            "{}, {}. One copy of each file stays. They stay in the Trash until you empty it.",
+            plural(n.len() as u64, "file"),
+            format_bytes(n.iter().map(|i| i.bytes).sum())
+        )
+    });
     let toast = app.worker.notice().filter(|n| n.id > app.dismissed_notice);
     ui!(arena, t =>
         Row(w_full, h_full, bg: c.canvas, children: [
@@ -80,6 +90,15 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                     ACT_EMPTY_TRASH_CANCEL,
                     ACT_EMPTY_TRASH_CONFIRM,
                     labels: ("Cancel", "Empty Trash"),
+                )
+            }
+            if let Some(desc) = dup_confirm {
+                AlertDialog(
+                    "Move duplicate copies to Trash?",
+                    desc,
+                    ACT_DUP_TRASH_CANCEL,
+                    ACT_DUP_TRASH_CONFIRM,
+                    labels: ("Cancel", "Move to Trash"),
                 )
             }
             if let Some(desc) = confirm {
@@ -142,6 +161,14 @@ fn sidebar(
     {
         trash_item = trash_item.badge(format_bytes(report.total_bytes));
     }
+    let mut dupes = item("Duplicates", PAGE_DUPLICATES, IconKind::Copy);
+    match app.worker.dup_state(&app.root) {
+        DupState::Running { .. } => dupes = dupes.badge("…"),
+        DupState::Ready(report) if report.wasted_bytes() > 0 => {
+            dupes = dupes.badge(format_bytes(report.wasted_bytes()));
+        }
+        _ => {}
+    }
     let soon =
         |label: &'static str, page: usize, icon: IconKind| item(label, page, icon).badge("Soon");
     let mut locations: Vec<SidebarItem> = app
@@ -181,19 +208,18 @@ fn sidebar(
                 item("Largest files", PAGE_FILES, IconKind::File),
             ],
         ),
-        SidebarGroup::new("Clean", [junk, trash_item]),
+        SidebarGroup::new("Clean", [junk, dupes, trash_item]),
         SidebarGroup::new("Locations", locations),
         SidebarGroup::new(
             "Coming soon",
             [
-                soon("Duplicates", PAGE_DUPLICATES, IconKind::Copy),
                 soon("History & Undo", PAGE_HISTORY, IconKind::Clock),
                 soon("AI Organize", PAGE_ORGANIZE, IconKind::Sparkles),
             ],
         ),
     ];
     let collapsed = app.sidebar_collapsed;
-    let jobs = match running.len() {
+    let jobs = match running.len() + app.worker.dup_running() {
         0 => "Storage manager".to_string(),
         1 => "1 job running…".to_string(),
         n => format!("{n} jobs running…"),

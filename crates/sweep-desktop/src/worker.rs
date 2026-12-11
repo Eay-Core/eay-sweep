@@ -1,3 +1,6 @@
+mod dupes;
+
+pub use dupes::DupState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -5,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 use sweep_application::ports::AppError;
 use sweep_application::use_cases::analyze_disk::AnalyzeDiskUseCase;
-use sweep_application::use_cases::clean_junk::CleanJunkUseCase;
-use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport};
+use sweep_application::use_cases::clean_junk::{CleanJunkUseCase, TrashItem};
+use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 use sweep_infrastructure::scanner::JwalkScanner;
 use sweep_infrastructure::trash_executor::{TrashExecutor, empty_trash};
@@ -61,6 +64,8 @@ enum Outcome {
 struct Shared {
     jobs: HashMap<PathBuf, Job>,
     results: HashMap<PathBuf, Outcome>,
+    dup_jobs: HashMap<PathBuf, dupes::DupJob>,
+    dup_results: HashMap<PathBuf, dupes::DupOutcome>,
     notice: Option<Notice>,
 }
 
@@ -157,8 +162,9 @@ impl Worker {
         }
     }
 
-    /// Trashes `items`, then rescans `root` so the report reflects the freed space.
-    pub fn clean(&self, root: PathBuf, items: Vec<JunkCandidate>) {
+    /// Trashes `items` (`noun` names one, for the toast), then rescans `root` so the report
+    /// reflects the freed space. Duplicate results drop the trashed files.
+    pub fn clean(&self, root: PathBuf, items: Vec<TrashItem>, noun: &'static str) {
         {
             let mut s = lock(&self.shared);
             if s.jobs.contains_key(&root) {
@@ -188,11 +194,16 @@ impl Worker {
             let mut s = lock(&shared);
             s.jobs.remove(&root);
             let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-            s.notice = Some(match result.and_then(|r| r) {
+            let result = result.and_then(|r| r);
+            if let Ok(out) = &result {
+                dupes::prune(&mut s, &out.trashed.iter().cloned().collect());
+            }
+            s.notice = Some(match result {
                 Ok(out) => {
+                    let n = out.trashed.len();
                     let mut text = format!(
-                        "Moved {} folder(s) to Trash, freed {}.",
-                        out.trashed.len(),
+                        "Moved {n} {noun}{} to Trash, freed {}.",
+                        if n == 1 { "" } else { "s" },
                         format_bytes(out.reclaimed_bytes)
                     );
                     if let Some((path, err)) = out.failed.first() {
@@ -329,5 +340,33 @@ mod tests {
             matches!(w.state(&b), RootState::Ready { ref report, .. } if report.file_count == 0)
         );
         assert!(matches!(w.state(&base), RootState::Idle));
+    }
+
+    #[test]
+    fn finds_duplicates_in_background() {
+        let base = std::env::temp_dir().join(format!("sweep-dupes-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("sub/node_modules")).unwrap();
+        let data = vec![3u8; 20_000];
+        for p in ["a.bin", "sub/b.bin", "sub/node_modules/c.bin"] {
+            std::fs::write(base.join(p), &data).unwrap();
+        }
+        std::fs::write(base.join("other.bin"), vec![4u8; 20_000]).unwrap();
+
+        let w = Worker::default();
+        w.find_duplicates(base.clone(), 1000);
+        for _ in 0..500 {
+            if w.dup_running() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+        let DupState::Ready(r) = w.dup_state(&base) else {
+            panic!("search did not finish");
+        };
+        // node_modules is skipped, other.bin differs: one pair is left.
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(r.groups[0].files.len(), 2);
+        assert_eq!(r.files_compared, 3);
     }
 }

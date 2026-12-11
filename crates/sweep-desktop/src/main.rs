@@ -7,9 +7,12 @@ use eayui_core::app::{EayApp, run_app};
 use eayui_core::{ActionId, EayTheme, NodeId, UiArena};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport};
+use std::sync::Arc;
+use sweep_application::use_cases::clean_junk::TrashItem;
+use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
+use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::junk::JunkKind;
-use worker::{RootState, Worker};
+use worker::{DupState, RootState, Worker};
 
 pub const ACT_SCAN: ActionId = 1;
 pub const ACT_CANCEL_SCAN: ActionId = 2;
@@ -26,12 +29,25 @@ pub const ACT_EMPTY_TRASH_OPEN: ActionId = 12;
 pub const ACT_EMPTY_TRASH_CANCEL: ActionId = 13;
 pub const ACT_EMPTY_TRASH_CONFIRM: ActionId = 14;
 pub const ACT_PAGE_BASE: ActionId = 20;
+pub const ACT_DUP_FIND: ActionId = 30;
+pub const ACT_DUP_CANCEL: ActionId = 31;
+pub const ACT_DUP_KEEP_OLDEST: ActionId = 32;
+pub const ACT_DUP_KEEP_NEWEST: ActionId = 33;
+pub const ACT_DUP_CLEAR: ActionId = 34;
+pub const ACT_DUP_TRASH_OPEN: ActionId = 35;
+pub const ACT_DUP_TRASH_CANCEL: ActionId = 36;
+pub const ACT_DUP_TRASH_CONFIRM: ActionId = 37;
 pub const ACT_ROOT_BASE: ActionId = 100;
 pub const ACT_DRILL_BASE: ActionId = 200;
 pub const ACT_CRUMB_BASE: ActionId = 300;
 pub const ACT_GROUP_TOGGLE_BASE: ActionId = 400;
 pub const ACT_GROUP_EXPAND_BASE: ActionId = 500;
 pub const ACT_JUNK_BASE: ActionId = 10_000;
+/// Plus the file's index in the flattened duplicate groups.
+pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
+
+/// Smaller files are not worth comparing.
+pub const DUP_MIN_SIZE: u64 = 1024 * 1024;
 
 pub const PAGE_OVERVIEW: usize = 0;
 pub const PAGE_JUNK: usize = 1;
@@ -53,6 +69,8 @@ pub struct SweepApp {
     page: usize,
     sidebar_collapsed: bool,
     expanded: HashSet<JunkKind>,
+    dup_selected: HashSet<PathBuf>,
+    dup_confirm_open: bool,
     /// Id of the last toast the user closed.
     dismissed_notice: u64,
 }
@@ -82,6 +100,8 @@ impl SweepApp {
             page: PAGE_OVERVIEW,
             sidebar_collapsed: false,
             expanded: HashSet::new(),
+            dup_selected: HashSet::new(),
+            dup_confirm_open: false,
             dismissed_notice: 0,
         };
         // An explicit folder argument means "scan this now".
@@ -103,6 +123,8 @@ impl SweepApp {
             self.selected.clear();
             self.expanded.clear();
             self.confirm_open = false;
+            self.dup_selected.clear();
+            self.dup_confirm_open = false;
         }
         self.root = root;
         if !self.worker.has_result(&self.root) {
@@ -149,15 +171,80 @@ impl SweepApp {
         }
     }
 
-    fn selected_junk(&self) -> Vec<JunkCandidate> {
+    fn selected_junk(&self) -> Vec<TrashItem> {
         self.with_report(|r| {
             r.junk
                 .iter()
                 .filter(|j| self.selected.contains(&j.path))
-                .cloned()
+                .map(TrashItem::from)
                 .collect()
         })
         .unwrap_or_default()
+    }
+
+    fn dup_report(&self) -> Option<Arc<DuplicateReport>> {
+        match self.worker.dup_state(&self.root) {
+            DupState::Ready(report) => Some(report),
+            _ => None,
+        }
+    }
+
+    /// Toggles one copy; selecting the last unselected copy of a group is refused.
+    fn toggle_dup_file(&mut self, flat: usize) {
+        let Some(r) = self.dup_report() else { return };
+        let Some(g) = r
+            .groups
+            .iter()
+            .scan(0, |start, g| {
+                let s = *start;
+                *start += g.files.len();
+                Some((s, g))
+            })
+            .find(|(s, g)| (*s..s + g.files.len()).contains(&flat))
+        else {
+            return;
+        };
+        let (start, g) = g;
+        let path = &g.files[flat - start].path;
+        if !self.dup_selected.remove(path) {
+            let kept = g
+                .files
+                .iter()
+                .filter(|f| !self.dup_selected.contains(&f.path))
+                .count();
+            if kept > 1 {
+                self.dup_selected.insert(path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn selected_dups(&self) -> Vec<TrashItem> {
+        let Some(r) = self.dup_report() else {
+            return Vec::new();
+        };
+        if !keeps_a_copy(&r.groups, &self.dup_selected) {
+            return Vec::new(); // never trash every copy of a file
+        }
+        r.groups
+            .iter()
+            .flat_map(|g| {
+                let keep = g
+                    .files
+                    .iter()
+                    .find(|f| !self.dup_selected.contains(&f.path));
+                let reason = keep.map_or_else(String::new, |k| {
+                    format!("Duplicate of {}", k.path.display())
+                });
+                g.files
+                    .iter()
+                    .filter(|f| self.dup_selected.contains(&f.path))
+                    .map(move |f| TrashItem {
+                        path: f.path.clone(),
+                        bytes: g.size,
+                        reason: reason.clone(),
+                    })
+            })
+            .collect()
     }
 }
 
@@ -183,7 +270,33 @@ impl EayApp for SweepApp {
                 let items = self.selected_junk();
                 self.selected.clear();
                 if !items.is_empty() {
-                    self.worker.clean(self.root.clone(), items);
+                    self.worker.clean(self.root.clone(), items, "folder");
+                }
+            }
+            ACT_DUP_FIND => {
+                self.dup_selected.clear();
+                self.worker.find_duplicates(self.root.clone(), DUP_MIN_SIZE);
+            }
+            ACT_DUP_CANCEL => self.worker.cancel_duplicates(&self.root),
+            ACT_DUP_KEEP_OLDEST | ACT_DUP_KEEP_NEWEST => {
+                let rule = if action == ACT_DUP_KEEP_OLDEST {
+                    KeepRule::Oldest
+                } else {
+                    KeepRule::Newest
+                };
+                if let Some(r) = self.dup_report() {
+                    self.dup_selected = smart_select(&r.groups, rule).into_iter().collect();
+                }
+            }
+            ACT_DUP_CLEAR => self.dup_selected.clear(),
+            ACT_DUP_TRASH_OPEN => self.dup_confirm_open = !self.dup_selected.is_empty(),
+            ACT_DUP_TRASH_CANCEL => self.dup_confirm_open = false,
+            ACT_DUP_TRASH_CONFIRM => {
+                self.dup_confirm_open = false;
+                let items = self.selected_dups();
+                self.dup_selected.clear();
+                if !items.is_empty() {
+                    self.worker.clean(self.root.clone(), items, "file");
                 }
             }
             ACT_SELECT_ALL => {
@@ -251,6 +364,7 @@ impl EayApp for SweepApp {
                     self.expanded.insert(kind);
                 }
             }
+            a if a >= ACT_DUP_FILE_BASE => self.toggle_dup_file(index(ACT_DUP_FILE_BASE)),
             a if a >= ACT_JUNK_BASE => {
                 if let Some(path) = self
                     .with_report(|r| r.junk.get(index(ACT_JUNK_BASE)).map(|j| j.path.clone()))

@@ -37,12 +37,16 @@ pub trait FileScannerPort: Send + Sync {
     /// [`DirSummary::root`] / [`DirSummary::add_file`] / [`DirSummary::add_dir`] /
     /// [`DirSummary::merge`]. Never holds the full file list. Run it off the async executor.
     fn summarize_directory(&self, root: &Path, top_files: usize) -> Result<DirSummary, AppError>;
+
+    /// Blocking: regular files of at least `min_size` bytes under `root`, skipping symlinks,
+    /// repeat hard links, `.git` and dependency/build folders. `size` is the logical length.
+    fn list_files(&self, root: &Path, min_size: u64) -> Result<Vec<ScannedFile>, AppError>;
 }
 
-#[async_trait]
+/// Blocking content hash; called from many threads at once.
 pub trait ContentHasherPort: Send + Sync {
-    async fn hash_partial(&self, path: &Path) -> Result<String, AppError>;
-    async fn hash_full(&self, path: &Path) -> Result<String, AppError>;
+    /// Hash of the first `limit` bytes, or of the whole file when `limit` is `None`.
+    fn hash(&self, path: &Path, limit: Option<u64>) -> Result<[u8; 32], AppError>;
 }
 
 #[async_trait]

@@ -147,6 +147,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures",
+]
+
+[[package]]
 name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,6 +309,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -356,6 +378,15 @@ dependencies = [
  "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "cpufeatures"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2039,6 +2070,7 @@ name = "sweep-application"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rayon",
  "serde",
  "sweep-domain",
  "thiserror 2.0.21",
@@ -2050,6 +2082,7 @@ dependencies = [
 name = "sweep-desktop"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "eayui-components",
  "eayui-core",
  "rfd",
@@ -2074,6 +2107,7 @@ name = "sweep-infrastructure"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "jwalk",
  "rayon",
  "sweep-application",

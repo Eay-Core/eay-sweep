@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 use sweep_application::ports::{AppError, FileScannerPort, ScannedFile};
 use sweep_application::use_cases::analyze_disk::DirSummary;
+use sweep_domain::services::junk::{Markers, classify_dir};
 
 /// Parallel directory scanner. Symlinks are not followed; unreadable entries are skipped.
 /// Sizes are what files occupy on disk (sparse files count their allocated blocks, hard
@@ -71,6 +72,76 @@ impl FileScannerPort for JwalkScanner {
         }
         Ok(sum)
     }
+
+    fn list_files(&self, root: &Path, min_size: u64) -> Result<Vec<ScannedFile>, AppError> {
+        ensure_dir(root)?;
+        self.progress.store(0, Ordering::Relaxed);
+        let ctx = Ctx {
+            top: 0,
+            progress: &self.progress,
+            cancel: &self.cancel,
+            seen_links: Mutex::new(HashSet::new()),
+        };
+        let files = list(root, min_size, &ctx);
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(AppError::Io("scan cancelled".into()));
+        }
+        Ok(files)
+    }
+}
+
+/// Files of at least `min` bytes under `dir`, subdirectories in parallel. `.git` and
+/// dependency/build folders recognizable by name are skipped: their copies are expected.
+fn list(dir: &Path, min: u64, ctx: &Ctx) -> Vec<ScannedFile> {
+    if ctx.cancel.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+    for entry in read.flatten() {
+        ctx.progress.fetch_add(1, Ordering::Relaxed);
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            let skip = entry.file_name() == ".git"
+                || classify_dir(&path, Markers::default(), Markers::default()).is_some();
+            if !skip {
+                subdirs.push(path);
+            }
+            continue;
+        }
+        if !kind.is_file() {
+            continue; // symlinks, sockets, ...
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        // A repeat hard link is the same data, not a duplicate.
+        if meta.len() < min || !first_link(&meta, &ctx.seen_links) {
+            continue;
+        }
+        files.push(ScannedFile {
+            path,
+            size: meta.len(),
+            modified_unix: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64),
+            is_dir: false,
+        });
+    }
+    files.par_extend(
+        subdirs
+            .into_par_iter()
+            .flat_map_iter(|d| list(&d, min, ctx)),
+    );
+    files
 }
 
 struct Ctx<'a> {
@@ -96,18 +167,32 @@ fn ensure_dir(root: &Path) -> Result<(), AppError> {
 #[cfg(unix)]
 fn disk_size(meta: &fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    if meta.nlink() > 1 {
-        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
-        if !seen.insert((meta.dev(), meta.ino())) {
-            return 0;
-        }
+    if first_link(meta, seen) {
+        meta.blocks() * 512
+    } else {
+        0
     }
-    meta.blocks() * 512
 }
 
 #[cfg(not(unix))]
 fn disk_size(meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     meta.len()
+}
+
+/// False for the second and later sightings of a hard-linked inode.
+#[cfg(unix)]
+fn first_link(meta: &fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() <= 1
+        || seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn first_link(_meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> bool {
+    true
 }
 
 /// Reads `dir`, adds its files (all before any subdirectory, as [`DirSummary`] requires),
@@ -207,6 +292,27 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(sizes.len(), 2);
         assert!(sizes.contains(&0) && sizes.iter().any(|&b| b > 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_files_skips_junk_small_files_and_hard_links() {
+        let root = temp_tree("list");
+        fs::write(root.join("big.bin"), [1u8; 100]).unwrap();
+        fs::hard_link(root.join("big.bin"), root.join("big-link.bin")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/big.bin"), [1u8; 100]).unwrap();
+        let mut files: Vec<String> = JwalkScanner::default()
+            .list_files(&root, 50)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        fs::remove_dir_all(&root).unwrap();
+        files.sort();
+        // One of big.bin / big-link.bin (whichever was seen first) plus docs/big.bin.
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&"docs/big.bin".to_string()));
     }
 
     #[test]
