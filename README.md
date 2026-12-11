@@ -28,3 +28,7 @@ Then add it under System Settings > Privacy & Security > Full Disk Access with *
 (or drag the app into the list) and restart it.
 
 Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `target/`, Python/Gradle/JS build caches, Xcode DerivedData) only go to the OS Trash after a confirmation dialog, and every path is re-checked by `SafetyGuard`.
+
+**Duplicates** compares files of 1 MB or more in three stages (size, first 8 KB, full BLAKE3 hash) and skips dependency/build folders, `.git` and hard links. Smart Select keeps the oldest or newest copy; the last copy of a file can never be selected.
+
+**History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.

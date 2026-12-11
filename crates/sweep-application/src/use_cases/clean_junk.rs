@@ -2,14 +2,15 @@ use crate::ports::{AppError, FileOperationPort};
 use std::path::PathBuf;
 use std::sync::Arc;
 use sweep_domain::entities::action_plan::{ActionOperation, ActionPlan, ActionStep, RiskLevel};
+use sweep_domain::entities::history::TrashedItem;
 use sweep_domain::entities::scan_report::JunkCandidate;
 use sweep_domain::services::safety_guard::SafetyGuard;
 use uuid::Uuid;
 
-/// Result of a junk clean: what went to the Trash and what failed (per item).
+/// Result of a clean: what went to the Trash (and where) and what failed (per item).
 #[derive(Debug, Default)]
 pub struct CleanOutcome {
-    pub trashed: Vec<PathBuf>,
+    pub trashed: Vec<TrashedItem>,
     pub failed: Vec<(PathBuf, String)>,
     pub reclaimed_bytes: u64,
 }
@@ -51,8 +52,13 @@ impl CleanJunkUseCase {
         let mut outcome = CleanOutcome::default();
         for (step, candidate) in plan.steps.iter().zip(candidates) {
             match self.executor.execute_step(step).await {
-                Ok(()) => {
-                    outcome.trashed.push(step.source_path.clone());
+                Ok(in_trash) => {
+                    outcome.trashed.push(TrashedItem {
+                        original: step.source_path.clone(),
+                        in_trash,
+                        bytes: candidate.bytes,
+                        restored: false,
+                    });
                     outcome.reclaimed_bytes += candidate.bytes;
                 }
                 Err(e) => outcome
@@ -98,12 +104,18 @@ mod tests {
 
     #[async_trait]
     impl FileOperationPort for FakeExecutor {
-        async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError> {
+        async fn execute_step(&self, step: &ActionStep) -> Result<Option<PathBuf>, AppError> {
             if step.source_path.ends_with("locked") {
                 return Err(AppError::Io("permission denied".into()));
             }
             self.executed.lock().unwrap().push(step.source_path.clone());
-            Ok(())
+            Ok(Some(
+                PathBuf::from("/Trash").join(step.source_path.file_name().unwrap()),
+            ))
+        }
+
+        async fn restore(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), AppError> {
+            unimplemented!()
         }
     }
 
@@ -126,7 +138,15 @@ mod tests {
             ])
             .await
             .unwrap();
-        assert_eq!(out.trashed, [PathBuf::from("/Users/a/web/node_modules")]);
+        assert_eq!(out.trashed.len(), 1);
+        assert_eq!(
+            out.trashed[0].original,
+            PathBuf::from("/Users/a/web/node_modules")
+        );
+        assert_eq!(
+            out.trashed[0].in_trash,
+            Some(PathBuf::from("/Trash/node_modules"))
+        );
         assert_eq!(out.reclaimed_bytes, 40);
         assert_eq!(out.failed.len(), 1);
     }

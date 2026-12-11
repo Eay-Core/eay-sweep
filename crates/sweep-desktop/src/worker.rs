@@ -1,4 +1,5 @@
 mod dupes;
+mod history;
 
 pub use dupes::DupState;
 use std::collections::HashMap;
@@ -6,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
-use sweep_application::ports::AppError;
+use sweep_application::ports::{AppError, HistoryRepoPort};
 use sweep_application::use_cases::analyze_disk::AnalyzeDiskUseCase;
 use sweep_application::use_cases::clean_junk::{CleanJunkUseCase, TrashItem};
+use sweep_domain::entities::history::CleanupRecord;
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 use sweep_infrastructure::scanner::JwalkScanner;
@@ -66,14 +68,18 @@ struct Shared {
     results: HashMap<PathBuf, Outcome>,
     dup_jobs: HashMap<PathBuf, dupes::DupJob>,
     dup_results: HashMap<PathBuf, dupes::DupOutcome>,
+    /// Executed cleanups, oldest first (mirrors the history file).
+    records: Vec<CleanupRecord>,
     notice: Option<Notice>,
 }
 
 /// Runs scans and cleans on background threads, any number at once, one per folder.
 /// The UI never waits on it: it reads [`RootState`] snapshots each frame.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Worker {
     shared: Arc<Mutex<Shared>>,
+    /// Where cleanups are recorded for Undo; `None` keeps history in memory only.
+    history: Option<Arc<dyn HistoryRepoPort>>,
 }
 
 impl Worker {
@@ -181,9 +187,7 @@ impl Worker {
             );
         }
         let shared = self.shared.clone();
-        let worker = Worker {
-            shared: shared.clone(),
-        };
+        let worker = self.clone();
         std::thread::spawn(move || {
             let result = run(async {
                 CleanJunkUseCase::new(Arc::new(TrashExecutor))
@@ -195,8 +199,15 @@ impl Worker {
             s.jobs.remove(&root);
             let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
             let result = result.and_then(|r| r);
-            if let Ok(out) = &result {
-                dupes::prune(&mut s, &out.trashed.iter().cloned().collect());
+            if let Ok(out) = &result
+                && !out.trashed.is_empty()
+            {
+                dupes::prune(
+                    &mut s,
+                    &out.trashed.iter().map(|t| t.original.clone()).collect(),
+                );
+                let record = CleanupRecord::new(root.clone(), noun, out.trashed.clone());
+                s.records.push(record);
             }
             s.notice = Some(match result {
                 Ok(out) => {
@@ -233,6 +244,7 @@ impl Worker {
                 },
             });
             drop(s);
+            worker.save_history();
             worker.scan(root);
         });
     }
@@ -256,9 +268,7 @@ impl Worker {
             );
         }
         let shared = self.shared.clone();
-        let worker = Worker {
-            shared: shared.clone(),
-        };
+        let worker = self.clone();
         std::thread::spawn(move || {
             let result = empty_trash();
             let mut s = lock(&shared);

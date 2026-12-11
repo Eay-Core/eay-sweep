@@ -12,6 +12,7 @@ use sweep_application::use_cases::clean_junk::TrashItem;
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::junk::JunkKind;
+use sweep_infrastructure::history_repo::JsonHistoryRepo;
 use worker::{DupState, RootState, Worker};
 
 pub const ACT_SCAN: ActionId = 1;
@@ -42,6 +43,8 @@ pub const ACT_DRILL_BASE: ActionId = 200;
 pub const ACT_CRUMB_BASE: ActionId = 300;
 pub const ACT_GROUP_TOGGLE_BASE: ActionId = 400;
 pub const ACT_GROUP_EXPAND_BASE: ActionId = 500;
+/// Plus the record's index in the history (oldest first).
+pub const ACT_UNDO_BASE: ActionId = 1_000;
 pub const ACT_JUNK_BASE: ActionId = 10_000;
 /// Plus the file's index in the flattened duplicate groups.
 pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
@@ -93,7 +96,9 @@ impl SweepApp {
             theme: EayTheme::default(),
             root,
             roots,
-            worker: Worker::default(),
+            worker: history_file().map_or_else(Worker::default, |p| {
+                Worker::with_history(Arc::new(JsonHistoryRepo::new(p)))
+            }),
             selected: HashSet::new(),
             confirm_open: false,
             empty_trash_open: false,
@@ -365,6 +370,11 @@ impl EayApp for SweepApp {
                 }
             }
             a if a >= ACT_DUP_FILE_BASE => self.toggle_dup_file(index(ACT_DUP_FILE_BASE)),
+            a if (ACT_UNDO_BASE..ACT_JUNK_BASE).contains(&a) => {
+                if let Some(r) = self.worker.history().get(index(ACT_UNDO_BASE)) {
+                    self.worker.undo(r.id);
+                }
+            }
             a if a >= ACT_JUNK_BASE => {
                 if let Some(path) = self
                     .with_report(|r| r.junk.get(index(ACT_JUNK_BASE)).map(|j| j.path.clone()))
@@ -381,6 +391,17 @@ impl EayApp for SweepApp {
     fn view(&self, arena: &mut UiArena, theme: &EayTheme) -> NodeId {
         view::root(self, arena, theme)
     }
+}
+
+/// `~/Library/Application Support/eay-sweep/history.json` on macOS, the XDG data dir elsewhere.
+fn history_file() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let dir = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from)
+    };
+    Some(dir.join("eay-sweep/history.json"))
 }
 
 /// The user's Trash folder (macOS only).

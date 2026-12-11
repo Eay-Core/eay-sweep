@@ -2,9 +2,9 @@ use crate::use_cases::analyze_disk::DirSummary;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::action_plan::{ActionPlan, ActionStep};
+use sweep_domain::entities::history::CleanupRecord;
 use sweep_domain::error::DomainError;
 use thiserror::Error;
-use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -51,7 +51,11 @@ pub trait ContentHasherPort: Send + Sync {
 
 #[async_trait]
 pub trait FileOperationPort: Send + Sync {
-    async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError>;
+    /// Runs one step. For a Trash step, returns where the item landed when the OS says so.
+    async fn execute_step(&self, step: &ActionStep) -> Result<Option<PathBuf>, AppError>;
+
+    /// Moves `in_trash` back to `original`. Never overwrites an existing `original`.
+    async fn restore(&self, in_trash: &Path, original: &Path) -> Result<(), AppError>;
 }
 
 #[async_trait]
@@ -63,8 +67,10 @@ pub trait AiAgentPort: Send + Sync {
     ) -> Result<ActionPlan, AppError>;
 }
 
-#[async_trait]
+/// Blocking store of executed cleanups, oldest first.
 pub trait HistoryRepoPort: Send + Sync {
-    async fn record_executed_plan(&self, plan: &ActionPlan) -> Result<(), AppError>;
-    async fn get_plan_for_rollback(&self, plan_id: Uuid) -> Result<Option<ActionPlan>, AppError>;
+    /// All records; an empty list when nothing was stored yet.
+    fn load(&self) -> Result<Vec<CleanupRecord>, AppError>;
+    /// Replaces the stored records.
+    fn save(&self, records: &[CleanupRecord]) -> Result<(), AppError>;
 }

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use std::path::{Path, PathBuf};
 use sweep_application::ports::{AppError, FileOperationPort};
 use sweep_domain::entities::action_plan::{ActionOperation, ActionStep};
 use sweep_domain::services::safety_guard::SafetyGuard;
@@ -9,7 +10,7 @@ pub struct TrashExecutor;
 
 #[async_trait]
 impl FileOperationPort for TrashExecutor {
-    async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError> {
+    async fn execute_step(&self, step: &ActionStep) -> Result<Option<PathBuf>, AppError> {
         if step.operation != ActionOperation::Trash {
             return Err(AppError::Io(format!(
                 "{:?} is not supported yet",
@@ -25,11 +26,70 @@ impl FileOperationPort for TrashExecutor {
             )));
         }
         SafetyGuard::validate_path(&path)?;
-        tokio::task::spawn_blocking(move || trash::delete(&path))
+        tokio::task::spawn_blocking(move || trash_item(&path))
             .await
             .map_err(|e| AppError::Io(e.to_string()))?
-            .map_err(|e| AppError::Io(e.to_string()))
     }
+
+    async fn restore(&self, in_trash: &Path, original: &Path) -> Result<(), AppError> {
+        let (from, to) = (in_trash.to_path_buf(), original.to_path_buf());
+        tokio::task::spawn_blocking(move || restore_item(&from, &to))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))?
+    }
+}
+
+/// Moves `path` to the Trash and returns where it landed. On macOS this asks
+/// NSFileManager directly (the `trash` crate drops the resulting location).
+fn trash_item(path: &Path) -> Result<Option<PathBuf>, AppError> {
+    #[cfg(target_os = "macos")]
+    if let Some(p) = path.to_str() {
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        let url = NSURL::fileURLWithPath(&NSString::from_str(p));
+        let mut out = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut out))
+            .map_err(|e| AppError::Io(format!("{}: {e}", path.display())))?;
+        return Ok(out
+            .and_then(|u| u.path())
+            .map(|s| PathBuf::from(s.to_string())));
+    }
+    // Non-UTF-8 paths on macOS, and other platforms: no location, so no Undo.
+    trash::delete(path).map_err(|e| AppError::Io(e.to_string()))?;
+    Ok(None)
+}
+
+/// Moves an item back out of the Trash. Both paths come from the history file, so they are
+/// re-checked: the source must be inside a Trash folder, the target must pass
+/// [`SafetyGuard`] and must not exist (nothing is ever overwritten).
+fn restore_item(in_trash: &Path, original: &Path) -> Result<(), AppError> {
+    let inside_trash = in_trash.is_absolute()
+        && in_trash.components().any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some(".Trash" | ".Trashes" | "Trash")
+            )
+        });
+    if !inside_trash || !original.is_absolute() {
+        return Err(AppError::Io(format!(
+            "refusing to restore {} to {}",
+            in_trash.display(),
+            original.display()
+        )));
+    }
+    SafetyGuard::validate_path(original)?;
+    if in_trash.symlink_metadata().is_err() {
+        return Err(AppError::Io("no longer in the Trash".into()));
+    }
+    if original.symlink_metadata().is_ok() {
+        return Err(AppError::Io(
+            "something already exists at the original path".into(),
+        ));
+    }
+    if let Some(parent) = original.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AppError::Io(e.to_string()))?;
+    }
+    std::fs::rename(in_trash, original).map_err(|e| AppError::Io(e.to_string()))
 }
 
 /// Permanently empties the user's Trash by asking Finder, which works without Full Disk
@@ -71,6 +131,44 @@ mod tests {
             risk_level: RiskLevel::Safe,
             reason: String::new(),
         }
+    }
+
+    #[test]
+    fn restore_moves_back_without_overwriting() {
+        // Not the OS temp dir: SafetyGuard rightly refuses /var on macOS.
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/sweep-restore-{}", std::process::id()));
+        let trash = base.join(".Trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(trash.join("a.txt"), b"x").unwrap();
+        let target = base.join("docs/a.txt");
+
+        restore_item(&trash.join("a.txt"), &target).unwrap();
+        assert!(target.exists() && !trash.join("a.txt").exists());
+        // Gone from the Trash now, and the target is taken anyway.
+        assert!(restore_item(&trash.join("a.txt"), &target).is_err());
+        std::fs::write(trash.join("b.txt"), b"y").unwrap();
+        assert!(restore_item(&trash.join("b.txt"), &target).is_err());
+        // Source outside any Trash folder is refused.
+        assert!(restore_item(&base.join("docs/a.txt"), &base.join("c.txt")).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Touches the real Trash: run by hand with `cargo test -- --ignored`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn trash_reports_location_and_restores() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/sweep-trash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("eay-sweep-undo-test.txt");
+        std::fs::write(&file, b"undo me").unwrap();
+        let in_trash = trash_item(&file).unwrap().expect("location");
+        assert!(in_trash.exists() && !file.exists());
+        restore_item(&in_trash, &file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"undo me");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

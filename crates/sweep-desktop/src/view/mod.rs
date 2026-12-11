@@ -1,5 +1,6 @@
 mod dupes;
 mod files;
+mod history;
 mod junk;
 mod overview;
 mod trash;
@@ -33,7 +34,8 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let (title, subtitle) = page_meta(app.page);
     let content = match (app.page, report) {
         (PAGE_DUPLICATES, _) => dupes::view(app, arena, t),
-        (PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
+        (PAGE_HISTORY, _) => history::view(app, arena, t),
+        (PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
         (PAGE_FILES, Some(r)) => files::view(r, arena, t),
@@ -86,7 +88,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             if app.empty_trash_open {
                 AlertDialog(
                     "Empty the Trash?",
-                    "Everything in the Trash is deleted permanently. This can't be undone.",
+                    "Everything in the Trash is deleted permanently. This can't be undone, and earlier cleanups can no longer be undone either.",
                     ACT_EMPTY_TRASH_CANCEL,
                     ACT_EMPTY_TRASH_CONFIRM,
                     labels: ("Cancel", "Empty Trash"),
@@ -208,14 +210,19 @@ fn sidebar(
                 item("Largest files", PAGE_FILES, IconKind::File),
             ],
         ),
-        SidebarGroup::new("Clean", [junk, dupes, trash_item]),
+        SidebarGroup::new(
+            "Clean",
+            [
+                junk,
+                dupes,
+                trash_item,
+                item("History & Undo", PAGE_HISTORY, IconKind::Clock),
+            ],
+        ),
         SidebarGroup::new("Locations", locations),
         SidebarGroup::new(
             "Coming soon",
-            [
-                soon("History & Undo", PAGE_HISTORY, IconKind::Clock),
-                soon("AI Organize", PAGE_ORGANIZE, IconKind::Sparkles),
-            ],
+            [soon("AI Organize", PAGE_ORGANIZE, IconKind::Sparkles)],
         ),
     ];
     let collapsed = app.sidebar_collapsed;
