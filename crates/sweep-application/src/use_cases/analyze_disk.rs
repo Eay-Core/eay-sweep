@@ -9,6 +9,8 @@ use sweep_domain::services::junk::{Markers, classify_dir};
 
 /// How many of the largest files a report keeps.
 pub const TOP_FILES: usize = 50;
+/// How many unreadable folder paths a report keeps (the count is always exact).
+const UNREADABLE_SAMPLE: usize = 50;
 
 /// Read-only disk analysis: scans a directory tree and builds a [`ScanReport`].
 pub struct AnalyzeDiskUseCase {
@@ -58,6 +60,8 @@ pub struct DirSummary {
     languages: [Tally; Language::ALL.len()],
     /// Immediate entries with their sizes; only tracked for the scan root.
     entries: Option<Vec<SizedPath>>,
+    unreadable: Vec<PathBuf>,
+    unreadable_count: u64,
 }
 
 impl DirSummary {
@@ -114,6 +118,14 @@ impl DirSummary {
         }
     }
 
+    /// Records a directory whose contents could not be listed.
+    pub fn add_unreadable(&mut self, path: PathBuf) {
+        self.unreadable_count += 1;
+        if self.unreadable.len() < UNREADABLE_SAMPLE {
+            self.unreadable.push(path);
+        }
+    }
+
     /// Absorbs a fully summarized child directory.
     pub fn add_dir(&mut self, path: PathBuf, mut child: DirSummary) {
         let kind = classify_dir(&path, self.markers, child.markers);
@@ -152,6 +164,10 @@ impl DirSummary {
     }
 
     fn absorb(&mut self, child: DirSummary) {
+        self.unreadable_count += child.unreadable_count;
+        let room = UNREADABLE_SAMPLE.saturating_sub(self.unreadable.len());
+        self.unreadable
+            .extend(child.unreadable.into_iter().take(room));
         self.bytes += child.bytes;
         self.files += child.files;
         self.dirs += child.dirs;
@@ -217,6 +233,8 @@ impl DirSummary {
             junk,
             categories,
             languages,
+            unreadable: self.unreadable,
+            unreadable_count: self.unreadable_count,
         }
     }
 }
@@ -363,6 +381,17 @@ mod tests {
         // File types still count everything on disk, dependencies included.
         assert_eq!((code.bytes, code.files), (215, 4));
         assert_eq!(r.categories[0].category, FileCategory::Code);
+    }
+
+    #[test]
+    fn unreadable_folders_propagate_to_the_root() {
+        let mut child = DirSummary::new(5);
+        child.add_unreadable("/r/a/.Trash".into());
+        let mut root = DirSummary::root(5);
+        root.add_dir("/r/a".into(), child);
+        let r = root.into_report("/r".into());
+        assert_eq!(r.unreadable_count, 1);
+        assert_eq!(r.unreadable, [PathBuf::from("/r/a/.Trash")]);
     }
 
     #[test]

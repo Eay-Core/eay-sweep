@@ -21,6 +21,10 @@ pub const ACT_SELECT_ALL: ActionId = 7;
 pub const ACT_SELECT_NONE: ActionId = 8;
 pub const ACT_TOAST_DISMISS: ActionId = 9;
 pub const ACT_SIDEBAR_TOGGLE: ActionId = 10;
+pub const ACT_OPEN_FDA: ActionId = 11;
+pub const ACT_EMPTY_TRASH_OPEN: ActionId = 12;
+pub const ACT_EMPTY_TRASH_CANCEL: ActionId = 13;
+pub const ACT_EMPTY_TRASH_CONFIRM: ActionId = 14;
 pub const ACT_PAGE_BASE: ActionId = 20;
 pub const ACT_ROOT_BASE: ActionId = 100;
 pub const ACT_DRILL_BASE: ActionId = 200;
@@ -35,7 +39,8 @@ pub const PAGE_FILES: usize = 2;
 pub const PAGE_DUPLICATES: usize = 3;
 pub const PAGE_HISTORY: usize = 4;
 pub const PAGE_ORGANIZE: usize = 5;
-const PAGE_COUNT: usize = 6;
+pub const PAGE_TRASH: usize = 6;
+const PAGE_COUNT: usize = 7;
 
 pub struct SweepApp {
     theme: EayTheme,
@@ -44,6 +49,7 @@ pub struct SweepApp {
     worker: Worker,
     selected: HashSet<PathBuf>,
     confirm_open: bool,
+    empty_trash_open: bool,
     page: usize,
     sidebar_collapsed: bool,
     expanded: HashSet<JunkKind>,
@@ -72,6 +78,7 @@ impl SweepApp {
             worker: Worker::default(),
             selected: HashSet::new(),
             confirm_open: false,
+            empty_trash_open: false,
             page: PAGE_OVERVIEW,
             sidebar_collapsed: false,
             expanded: HashSet::new(),
@@ -189,7 +196,22 @@ impl EayApp for SweepApp {
             }
             ACT_SIDEBAR_TOGGLE => self.sidebar_collapsed = !self.sidebar_collapsed,
             a if (ACT_PAGE_BASE..ACT_PAGE_BASE + PAGE_COUNT as u64).contains(&a) => {
-                self.page = index(ACT_PAGE_BASE)
+                self.page = index(ACT_PAGE_BASE);
+                if self.page == PAGE_TRASH
+                    && let Some(trash) = trash_dir()
+                    && !self.worker.has_result(&trash)
+                {
+                    self.worker.scan(trash);
+                }
+            }
+            ACT_OPEN_FDA => open_full_disk_access_settings(),
+            ACT_EMPTY_TRASH_OPEN => self.empty_trash_open = true,
+            ACT_EMPTY_TRASH_CANCEL => self.empty_trash_open = false,
+            ACT_EMPTY_TRASH_CONFIRM => {
+                self.empty_trash_open = false;
+                if let Some(trash) = trash_dir() {
+                    self.worker.empty_trash(trash);
+                }
             }
             a if (ACT_ROOT_BASE..ACT_DRILL_BASE).contains(&a) => {
                 if let Some(r) = self.roots.get(index(ACT_ROOT_BASE)).cloned() {
@@ -245,6 +267,23 @@ impl EayApp for SweepApp {
     fn view(&self, arena: &mut UiArena, theme: &EayTheme) -> NodeId {
         view::root(self, arena, theme)
     }
+}
+
+/// The user's Trash folder (macOS only).
+pub fn trash_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".Trash"))
+    } else {
+        None
+    }
+}
+
+/// Opens System Settings at Privacy & Security > Full Disk Access.
+fn open_full_disk_access_settings() {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        .spawn();
 }
 
 fn main() -> eayui_core::Result<()> {

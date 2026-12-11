@@ -35,6 +35,10 @@ pub struct ScanReport {
     pub categories: Vec<CategoryStat>,
     /// Source files per language outside dependency/build folders, most files first.
     pub languages: Vec<LanguageStat>,
+    /// Folders that could not be read (e.g. privacy-protected without Full Disk Access).
+    /// At most a sample is kept; `unreadable_count` is the full number.
+    pub unreadable: Vec<PathBuf>,
+    pub unreadable_count: u64,
 }
 
 /// Size of one file type within a scan.

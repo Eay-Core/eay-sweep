@@ -1,4 +1,4 @@
-use super::{card, fmt_count, plural, rel};
+use super::{card, fda_banner, fmt_count, plural, rel};
 use crate::ACT_DRILL_BASE;
 use eayui_components::{BadgeTone, StatTile, TreemapCanvas, TreemapItem, TreemapTone, ui};
 use eayui_core::{EayTheme, NodeId, UiArena};
@@ -111,7 +111,30 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         ui!(arena, t => Column(w_full, gap: t.space.md, children: [treemap, list]))
     };
     let breakdown = breakdown(r, avail, arena, t);
-    ui!(arena, t => Column(w_full, gap: t.space.lg, children: [stats, body, breakdown]))
+    let unreadable = (r.unreadable_count > 0).then(|| {
+        let sample: Vec<String> = r.unreadable.iter().take(4).map(|p| rel(r, p)).collect();
+        let more = r.unreadable_count.saturating_sub(sample.len() as u64);
+        let mut msg = format!(
+            "{} couldn't be read ({}{}).",
+            plural(r.unreadable_count, "folder"),
+            sample.join(", "),
+            if more > 0 {
+                format!(", +{more} more")
+            } else {
+                String::new()
+            }
+        );
+        msg += " Their size is missing from these numbers.";
+        fda_banner(arena, t, &msg)
+    });
+    ui!(arena, t =>
+        Column(w_full, gap: t.space.lg, children: [
+            if let Some(b) = unreadable { b }
+            stats,
+            body,
+            breakdown,
+        ])
+    )
 }
 
 /// File types by size and languages by file count, side by side when there is room.

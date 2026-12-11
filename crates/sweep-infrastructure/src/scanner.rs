@@ -118,6 +118,7 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
         return sum;
     }
     let Ok(read) = fs::read_dir(dir) else {
+        sum.add_unreadable(dir.to_path_buf());
         return sum;
     };
     let mut subdirs = Vec::new();

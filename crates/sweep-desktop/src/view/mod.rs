@@ -1,12 +1,14 @@
 mod files;
 mod junk;
 mod overview;
+mod trash;
 
 use crate::worker::RootState;
 use crate::*;
 use eayui_components::{
-    AlertDialog, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize, IconKind, Navbar,
-    Sidebar, SidebarGroup, SidebarItem, Spinner, Toast, ToastTone, ui,
+    AlertBanner, AlertDialog, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant,
+    ControlSize, IconKind, Navbar, Sidebar, SidebarGroup, SidebarItem, Spinner, Toast, ToastTone,
+    ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use std::path::{Path, PathBuf};
@@ -30,6 +32,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let (title, subtitle) = page_meta(app.page);
     let content = match (app.page, report) {
         (PAGE_DUPLICATES | PAGE_HISTORY | PAGE_ORGANIZE, _) => coming_soon(app.page, arena, t),
+        (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
         (PAGE_FILES, Some(r)) => files::view(r, arena, t),
         (_, Some(r)) => overview::view(r, arena, t),
@@ -63,12 +66,21 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             ]),
             if let Some(n) = toast {
                 Container(absolute, inset: (None, Some(t.space.lg), Some(t.space.lg), None), z_index: 300, child: Toast(
-                    if n.ok { "Cleaned" } else { "Cleaned with errors" },
+                    n.title,
                     n.text,
                     tone: if n.ok { ToastTone::Success } else { ToastTone::Warning },
                     on_dismiss: ACT_TOAST_DISMISS,
                     width: 360.0,
                 ))
+            }
+            if app.empty_trash_open {
+                AlertDialog(
+                    "Empty the Trash?",
+                    "Everything in the Trash is deleted permanently. This can't be undone.",
+                    ACT_EMPTY_TRASH_CANCEL,
+                    ACT_EMPTY_TRASH_CONFIRM,
+                    labels: ("Cancel", "Empty Trash"),
+                )
             }
             if let Some(desc) = confirm {
                 AlertDialog(
@@ -85,6 +97,10 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
 
 fn page_meta(page: usize) -> (&'static str, &'static str) {
     match page {
+        PAGE_TRASH => (
+            "Trash",
+            "Moving to Trash frees space only after the Trash is emptied.",
+        ),
         PAGE_JUNK => (
             "Junk",
             "Build output and dependency folders your tools can recreate.",
@@ -117,6 +133,14 @@ fn sidebar(
     let mut junk = item("Junk", PAGE_JUNK, IconKind::Sparkles);
     if let Some(r) = report {
         junk = junk.badge(format_bytes(r.junk.iter().map(|j| j.bytes).sum()));
+    }
+    let mut trash_item = item("Trash", PAGE_TRASH, IconKind::Close);
+    if let Some(trash) = trash_dir()
+        && let RootState::Ready { report, .. } = app.worker.state(&trash)
+        && report.unreadable.first() != Some(&trash)
+        && report.total_bytes > 0
+    {
+        trash_item = trash_item.badge(format_bytes(report.total_bytes));
     }
     let soon =
         |label: &'static str, page: usize, icon: IconKind| item(label, page, icon).badge("Soon");
@@ -157,7 +181,7 @@ fn sidebar(
                 item("Largest files", PAGE_FILES, IconKind::File),
             ],
         ),
-        SidebarGroup::new("Clean", [junk]),
+        SidebarGroup::new("Clean", [junk, trash_item]),
         SidebarGroup::new("Locations", locations),
         SidebarGroup::new(
             "Coming soon",
@@ -326,6 +350,23 @@ fn progress(
                 color: c.text_muted,
                 size: t.type_scale.caption,
             ),
+        ])
+    )
+}
+
+/// Explains privacy-protected folders and links to the Full Disk Access settings.
+fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str) -> NodeId {
+    ui!(arena, t =>
+        Column(w_full, gap: t.space.sm, children: [
+            AlertBanner(
+                "Full Disk Access needed",
+                format!(
+                    "{message} Allow eay-sweep in Privacy & Security > Full Disk Access, then restart it. \
+                     When you start it from a terminal, allow the terminal app instead."
+                ),
+                tone: BadgeTone::Warning,
+            ),
+            Button("Open Full Disk Access settings", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_OPEN_FDA),
         ])
     )
 }

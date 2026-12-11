@@ -32,6 +32,29 @@ impl FileOperationPort for TrashExecutor {
     }
 }
 
+/// Permanently empties the user's Trash by asking Finder, which works without Full Disk
+/// Access (macOS asks once for permission to control Finder). macOS only.
+pub fn empty_trash() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args(["-e", "tell application \"Finder\" to empty trash"])
+            .output()
+            .map_err(|e| AppError::Io(e.to_string()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(AppError::Io(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(AppError::Io(
+        "emptying the Trash is only supported on macOS".into(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

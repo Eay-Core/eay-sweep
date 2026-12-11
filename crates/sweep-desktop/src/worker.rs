@@ -9,12 +9,13 @@ use sweep_application::use_cases::clean_junk::CleanJunkUseCase;
 use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport};
 use sweep_domain::value_objects::byte_size::format_bytes;
 use sweep_infrastructure::scanner::JwalkScanner;
-use sweep_infrastructure::trash_executor::TrashExecutor;
+use sweep_infrastructure::trash_executor::{TrashExecutor, empty_trash};
 
 /// Result message of a clean, shown as a toast. `ok` is false when some items failed.
 #[derive(Clone)]
 pub struct Notice {
     pub id: u64,
+    pub title: &'static str,
     pub text: String,
     pub ok: bool,
 }
@@ -201,20 +202,73 @@ impl Worker {
                             path.display()
                         );
                     }
+                    text += " Empty the Trash to free the space on disk.";
                     Notice {
                         id,
+                        title: if out.failed.is_empty() {
+                            "Moved to Trash"
+                        } else {
+                            "Moved with errors"
+                        },
                         text,
                         ok: out.failed.is_empty(),
                     }
                 }
                 Err(e) => Notice {
                     id,
-                    text: format!("Nothing was moved: {e}"),
+                    title: "Nothing was moved",
+                    text: e,
                     ok: false,
                 },
             });
             drop(s);
             worker.scan(root);
+        });
+    }
+}
+
+impl Worker {
+    /// Permanently empties the Trash via Finder, then rescans `trash` (when readable) and
+    /// drops cached reports of folders that contain it.
+    pub fn empty_trash(&self, trash: PathBuf) {
+        {
+            let mut s = lock(&self.shared);
+            if s.jobs.contains_key(&trash) {
+                return;
+            }
+            s.results.retain(|k, _| !trash.starts_with(k));
+            s.jobs.insert(
+                trash.clone(),
+                Job::Cleaning {
+                    started: Instant::now(),
+                },
+            );
+        }
+        let shared = self.shared.clone();
+        let worker = Worker {
+            shared: shared.clone(),
+        };
+        std::thread::spawn(move || {
+            let result = empty_trash();
+            let mut s = lock(&shared);
+            s.jobs.remove(&trash);
+            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
+            s.notice = Some(match result {
+                Ok(()) => Notice {
+                    id,
+                    title: "Trash emptied",
+                    text: "The space is free on disk now.".into(),
+                    ok: true,
+                },
+                Err(e) => Notice {
+                    id,
+                    title: "Could not empty the Trash",
+                    text: e.to_string(),
+                    ok: false,
+                },
+            });
+            drop(s);
+            worker.scan(trash);
         });
     }
 }
