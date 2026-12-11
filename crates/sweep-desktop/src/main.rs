@@ -93,6 +93,20 @@ impl SweepApp {
         self.worker.scan(self.root.clone());
     }
 
+    /// Navigates to `root`: shows its cached report, or scans it the first time.
+    fn open(&mut self, root: PathBuf) {
+        if self.worker.status().busy() {
+            return;
+        }
+        if self.worker.open_cached(&root) {
+            self.root = root;
+            self.selected.clear();
+            self.expanded.clear();
+        } else {
+            self.scan(root);
+        }
+    }
+
     fn with_report<T>(&self, f: impl FnOnce(&ScanReport) -> T) -> Option<T> {
         match &*self.worker.status() {
             Status::Ready { report, .. } => Some(f(report)),
@@ -110,7 +124,7 @@ impl SweepApp {
         if !self.roots.contains(&dir) {
             self.roots.insert(0, dir.clone());
         }
-        self.scan(dir);
+        self.open(dir);
     }
 
     fn toggle_group(&mut self, kind: JunkKind) {
@@ -182,7 +196,7 @@ impl EayApp for SweepApp {
             }
             a if (ACT_ROOT_BASE..ACT_DRILL_BASE).contains(&a) => {
                 if let Some(r) = self.roots.get(index(ACT_ROOT_BASE)).cloned() {
-                    self.scan(r);
+                    self.open(r);
                 }
             }
             a if (ACT_DRILL_BASE..ACT_CRUMB_BASE).contains(&a) => {
@@ -195,7 +209,7 @@ impl EayApp for SweepApp {
                     .flatten()
                     .filter(|p| p.is_dir());
                 if let Some(dir) = dir {
-                    self.scan(dir);
+                    self.open(dir);
                 }
             }
             a if (ACT_CRUMB_BASE..ACT_GROUP_TOGGLE_BASE).contains(&a) => {
@@ -203,7 +217,7 @@ impl EayApp for SweepApp {
                 // Crumbs are shown root-first, ancestors() is leaf-first.
                 if let Some(dir) = crumbs.iter().rev().nth(index(ACT_CRUMB_BASE)) {
                     let dir = dir.to_path_buf();
-                    self.scan(dir);
+                    self.open(dir);
                 }
             }
             a if (ACT_GROUP_TOGGLE_BASE..ACT_GROUP_EXPAND_BASE).contains(&a) => {

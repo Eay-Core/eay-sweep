@@ -21,7 +21,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let status = app.worker.status();
     let report = match &*status {
-        Status::Ready { report, .. } => Some(report),
+        Status::Ready { report, .. } => Some(&**report),
         _ => None,
     };
     let sidebar = sidebar(app, status.busy(), report, arena, t);
@@ -200,11 +200,26 @@ fn navbar(app: &SweepApp, status: &Status, arena: &mut UiArena, t: &EayTheme) ->
             }
         })
         .collect();
+    let c = &t.colors;
+    let scanned = match status {
+        Status::Ready { scanned_at, .. } => ago(*scanned_at),
+        _ => String::new(),
+    };
     let action = if scanning {
         ui!(arena, t => Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: ACT_CANCEL_SCAN))
     } else {
         ui!(arena, t =>
-            Button("Scan", variant: ButtonVariant::Primary, size: ControlSize::Sm, loading: busy, disabled: busy, on_click: ACT_SCAN)
+            Row(gap: t.space.sm, items_center, children: [
+                Text(scanned, size: t.type_scale.caption, color: c.text_muted),
+                Button(
+                    if matches!(status, Status::Ready { .. }) { "Rescan" } else { "Scan" },
+                    variant: ButtonVariant::Primary,
+                    size: ControlSize::Sm,
+                    loading: busy,
+                    disabled: busy,
+                    on_click: ACT_SCAN,
+                ),
+            ])
         )
     };
     ui!(arena, t =>
@@ -305,6 +320,16 @@ fn root_label(p: &Path) -> String {
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// `Scanned just now`, `Scanned 4 min ago`, `Scanned 2 h ago`.
+fn ago(at: std::time::SystemTime) -> String {
+    let secs = at.elapsed().map_or(0, |d| d.as_secs());
+    match secs {
+        0..60 => "Scanned just now".into(),
+        60..3600 => format!("Scanned {} min ago", secs / 60),
+        _ => format!("Scanned {} h ago", secs / 3600),
+    }
 }
 
 /// `1 folder`, `2,048 folders`.

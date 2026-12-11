@@ -7,6 +7,7 @@ use sweep_domain::value_objects::byte_size::format_bytes;
 
 const TREEMAP_CELLS: usize = 24;
 const LIST_ROWS: usize = 12;
+const LANGUAGES: usize = 8;
 const TONES: [TreemapTone; 3] = [
     TreemapTone::Accent,
     TreemapTone::Success,
@@ -109,5 +110,81 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     } else {
         ui!(arena, t => Column(w_full, gap: t.space.md, children: [treemap, list]))
     };
-    ui!(arena, t => Column(w_full, gap: t.space.lg, children: [stats, body]))
+    let breakdown = breakdown(r, avail, arena, t);
+    ui!(arena, t => Column(w_full, gap: t.space.lg, children: [stats, body, breakdown]))
+}
+
+/// File types by size and languages by file count, side by side when there is room.
+fn breakdown(r: &ScanReport, avail: f32, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let c = &t.colors;
+    let total = r.total_bytes.max(1) as f32;
+    let types = ui!(arena, t =>
+        Column(w_full, gap: t.space.sm, children: [
+            for cat in &r.categories {
+                let frac = cat.bytes as f32 / total;
+                bar_row(
+                    arena, t,
+                    cat.category.label(),
+                    format!("{} · {}", format_bytes(cat.bytes), plural(cat.files, "file")),
+                    frac,
+                    c.accent,
+                )
+            }
+        ])
+    );
+    let types = card(arena, t, "File types", types);
+
+    let max_files = r.languages.first().map_or(1, |l| l.files).max(1) as f32;
+    let langs = if r.languages.is_empty() {
+        ui!(arena, t => Text("No source code outside dependency and build folders.", color: c.text_muted, size: t.type_scale.small))
+    } else {
+        ui!(arena, t =>
+            Column(w_full, gap: t.space.sm, children: [
+                for l in r.languages.iter().take(LANGUAGES) {
+                    bar_row(
+                        arena, t,
+                        l.language.label(),
+                        format!("{} · {}", plural(l.files, "file"), format_bytes(l.bytes)),
+                        l.files as f32 / max_files,
+                        c.success,
+                    )
+                }
+                Text("Excludes dependency and build folders.", size: t.type_scale.caption, color: c.text_muted),
+            ])
+        )
+    };
+    let langs = card(arena, t, "Languages", langs);
+
+    if avail >= 900.0 {
+        ui!(arena, t =>
+            Row(w_full, gap: t.space.md, items_start, children: [
+                Container(grow: 1.0, basis: 0.0, child: types),
+                Container(grow: 1.0, basis: 0.0, child: langs),
+            ])
+        )
+    } else {
+        ui!(arena, t => Column(w_full, gap: t.space.md, children: [types, langs]))
+    }
+}
+
+/// Label, value and a proportional bar (`frac` in 0..=1).
+fn bar_row(
+    arena: &mut UiArena,
+    t: &EayTheme,
+    label: &str,
+    value: String,
+    frac: f32,
+    color: eayui_core::Rgba,
+) -> NodeId {
+    let c = &t.colors;
+    let bar_w = 160.0;
+    ui!(arena, t =>
+        Row(w_full, items_center, gap: t.space.md, children: [
+            Container(w: 150.0, child: Text(label, size: t.type_scale.small, no_wrap: true)),
+            Container(w: bar_w, h: 6.0, bg: c.border, rounded: 3.0, child:
+                Container(w: (bar_w * frac.clamp(0.0, 1.0)).max(2.0), h: 6.0, bg: color, rounded: 3.0)
+            ),
+            Text(value, size: t.type_scale.caption, color: c.text_muted, no_wrap: true),
+        ])
+    )
 }

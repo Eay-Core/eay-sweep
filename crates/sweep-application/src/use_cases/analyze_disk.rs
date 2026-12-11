@@ -1,8 +1,11 @@
 use crate::ports::{AppError, FileScannerPort};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport, SizedPath};
-use sweep_domain::services::junk::classify_dir;
+use sweep_domain::entities::scan_report::{
+    CategoryStat, JunkCandidate, LanguageStat, ScanReport, SizedPath,
+};
+use sweep_domain::services::file_kind::{FileCategory, Language, categorize};
+use sweep_domain::services::junk::{Markers, classify_dir};
 
 /// How many of the largest files a report keeps.
 pub const TOP_FILES: usize = 50;
@@ -30,18 +33,29 @@ impl AnalyzeDiskUseCase {
     }
 }
 
+/// (bytes, files)
+type Tally = (u64, u64);
+
 /// Aggregate of one directory subtree. Scanners fold the tree bottom-up with it, so memory
 /// is bounded by tree depth x parallelism (plus `top_files` paths each), not by file count.
+///
+/// Within one directory, add all files before any subdirectory: junk classification of a
+/// subdirectory looks at the marker files (e.g. `Cargo.toml`) next to it.
 #[derive(Debug, Default)]
 pub struct DirSummary {
     pub bytes: u64,
     pub files: u64,
     pub dirs: u64,
     top_files: usize,
+    /// Marker files directly in this directory (not in subdirectories).
+    markers: Markers,
     /// Largest files, sorted descending, at most `top_files`.
     largest: Vec<SizedPath>,
     /// Outermost junk dirs in this subtree.
     junk: Vec<JunkCandidate>,
+    categories: [Tally; FileCategory::ALL.len()],
+    /// Source files outside junk dirs, so dependencies don't drown out your own code.
+    languages: [Tally; Language::ALL.len()],
     /// Immediate entries with their sizes; only tracked for the scan root.
     entries: Option<Vec<SizedPath>>,
 }
@@ -63,18 +77,26 @@ impl DirSummary {
         }
     }
 
-    /// An empty partial summary for siblings of this directory's children (root-ness included).
+    /// An empty partial summary for a share of this directory's subdirectories, carrying
+    /// this directory's markers and root-ness. Combine partials with [`DirSummary::merge`].
     pub fn sibling(&self) -> Self {
         let mut s = Self::new(self.top_files);
+        s.markers = self.markers;
         s.entries = self.entries.as_ref().map(|_| Vec::new());
         s
     }
 
     /// Adds a non-directory entry. `path` is only called if the file makes the top list
     /// (or this is the root), so most files cost no allocation.
-    pub fn add_file(&mut self, size: u64, path: impl FnOnce() -> PathBuf) {
+    pub fn add_file(&mut self, name: &str, size: u64, path: impl FnOnce() -> PathBuf) {
         self.files += 1;
         self.bytes += size;
+        self.markers.insert(Markers::from_file_name(name));
+        let (category, language) = categorize(name);
+        tally(&mut self.categories[category.index()], size, 1);
+        if let Some(lang) = language {
+            tally(&mut self.languages[lang.index()], size, 1);
+        }
         let qualifies = self.top_files > 0
             && (self.largest.len() < self.top_files
                 || self.largest.last().is_some_and(|min| size > min.bytes));
@@ -92,13 +114,9 @@ impl DirSummary {
         }
     }
 
-    /// Absorbs a fully summarized child directory. `parent_has_cargo_toml` tells whether
-    /// this directory (the child's parent) contains a `Cargo.toml`.
-    pub fn add_dir(&mut self, path: PathBuf, mut child: DirSummary, parent_has_cargo_toml: bool) {
-        let kind = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| classify_dir(n, parent_has_cargo_toml));
+    /// Absorbs a fully summarized child directory.
+    pub fn add_dir(&mut self, path: PathBuf, mut child: DirSummary) {
+        let kind = classify_dir(&path, self.markers, child.markers);
         if let Some(entries) = &mut self.entries {
             entries.push(SizedPath {
                 path: path.clone(),
@@ -108,30 +126,28 @@ impl DirSummary {
         self.dirs += 1;
         match kind {
             // Junk nested inside junk is folded into the outermost one.
-            Some(kind) => self.junk.push(JunkCandidate {
-                path,
-                kind,
-                bytes: child.bytes,
-            }),
+            Some(kind) => {
+                self.junk.push(JunkCandidate {
+                    path,
+                    kind,
+                    bytes: child.bytes,
+                });
+                child.languages = Default::default();
+            }
             None => self.junk.append(&mut child.junk),
         }
         self.absorb(child);
     }
 
-    /// Combines two partial summaries of siblings within the same directory.
-    pub fn merge(mut self, other: DirSummary) -> DirSummary {
-        self.junk.extend(other.junk);
-        if let (Some(a), Some(b)) = (&mut self.entries, other.entries.as_ref()) {
-            a.extend(b.iter().cloned());
+    /// Combines two partial summaries of the same directory (see [`DirSummary::sibling`]).
+    pub fn merge(mut self, mut other: DirSummary) -> DirSummary {
+        self.junk.append(&mut other.junk);
+        if let (Some(a), Some(b)) = (&mut self.entries, other.entries.take()) {
+            a.extend(b);
         }
+        self.markers.insert(other.markers);
         self.top_files = self.top_files.max(other.top_files);
-        self.absorb(DirSummary {
-            dirs: other.dirs,
-            files: other.files,
-            bytes: other.bytes,
-            largest: other.largest,
-            ..DirSummary::default()
-        });
+        self.absorb(other);
         self
     }
 
@@ -139,6 +155,12 @@ impl DirSummary {
         self.bytes += child.bytes;
         self.files += child.files;
         self.dirs += child.dirs;
+        for (a, b) in self.categories.iter_mut().zip(child.categories) {
+            tally(a, b.0, b.1);
+        }
+        for (a, b) in self.languages.iter_mut().zip(child.languages) {
+            tally(a, b.0, b.1);
+        }
         for f in child.largest {
             if self.largest.len() < self.top_files
                 || self.largest.last().is_some_and(|min| f.bytes > min.bytes)
@@ -163,6 +185,28 @@ impl DirSummary {
         largest_files.sort_by(by_size);
         let mut junk = self.junk;
         junk.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+        let mut categories: Vec<CategoryStat> = FileCategory::ALL
+            .iter()
+            .zip(self.categories)
+            .filter(|(_, (_, files))| *files > 0)
+            .map(|(&category, (bytes, files))| CategoryStat {
+                category,
+                bytes,
+                files,
+            })
+            .collect();
+        categories.sort_by_key(|c| std::cmp::Reverse(c.bytes));
+        let mut languages: Vec<LanguageStat> = Language::ALL
+            .iter()
+            .zip(self.languages)
+            .filter(|(_, (_, files))| *files > 0)
+            .map(|(&language, (bytes, files))| LanguageStat {
+                language,
+                bytes,
+                files,
+            })
+            .collect();
+        languages.sort_by_key(|l| std::cmp::Reverse(l.files));
         ScanReport {
             root,
             total_bytes: self.bytes,
@@ -171,8 +215,15 @@ impl DirSummary {
             children,
             largest_files,
             junk,
+            categories,
+            languages,
         }
     }
+}
+
+fn tally(t: &mut Tally, bytes: u64, files: u64) {
+    t.0 += bytes;
+    t.1 += files;
 }
 
 #[cfg(test)]
@@ -180,8 +231,8 @@ mod tests {
     use super::*;
     use sweep_domain::services::junk::JunkKind;
 
-    /// Folds an in-memory tree like a real scanner would. Each node is
-    /// (name, file size or None for a dir, children).
+    /// Folds an in-memory tree like a real scanner would: files first, then subdirectories.
+    /// Each node is (name, file size or None for a dir, children).
     struct Node(&'static str, Option<u64>, Vec<Node>);
 
     fn fold(dir: &Path, kids: &[Node], top: usize, root: bool) -> DirSummary {
@@ -190,15 +241,17 @@ mod tests {
         } else {
             DirSummary::new(top)
         };
-        let has_cargo = kids.iter().any(|k| k.0 == "Cargo.toml");
+        for Node(name, size, _) in kids {
+            if let Some(size) = size {
+                let path = dir.join(name);
+                s.add_file(name, *size, || path);
+            }
+        }
         for Node(name, size, sub) in kids {
-            let path = dir.join(name);
-            match size {
-                Some(size) => s.add_file(*size, || path),
-                None => {
-                    let child = fold(&path, sub, top, false);
-                    s.add_dir(path, child, has_cargo);
-                }
+            if size.is_none() {
+                let path = dir.join(name);
+                let child = fold(&path, sub, top, false);
+                s.add_dir(path, child);
             }
         }
         s
@@ -288,12 +341,37 @@ mod tests {
     }
 
     #[test]
+    fn categories_and_languages_skip_dependency_code() {
+        let r = report(
+            &[
+                d(
+                    "src",
+                    vec![f("main.rs", 10), f("lib.rs", 5), f("logo.png", 40)],
+                ),
+                d("node_modules", vec![f("a.js", 100), f("b.js", 100)]),
+            ],
+            5,
+        );
+        let langs: Vec<(Language, u64)> =
+            r.languages.iter().map(|l| (l.language, l.files)).collect();
+        assert_eq!(langs, [(Language::Rust, 2)]);
+        let code = r
+            .categories
+            .iter()
+            .find(|c| c.category == FileCategory::Code)
+            .unwrap();
+        // File types still count everything on disk, dependencies included.
+        assert_eq!((code.bytes, code.files), (215, 4));
+        assert_eq!(r.categories[0].category, FileCategory::Code);
+    }
+
+    #[test]
     fn merge_of_sibling_partials_matches_sequential() {
         let mut a = DirSummary::new(2);
-        a.add_file(5, || "/r/a".into());
-        a.add_file(1, || "/r/b".into());
+        a.add_file("a", 5, || "/r/a".into());
+        a.add_file("b", 1, || "/r/b".into());
         let mut b = DirSummary::new(2);
-        b.add_file(9, || "/r/c".into());
+        b.add_file("c", 9, || "/r/c".into());
         let m = a.merge(b);
         assert_eq!((m.bytes, m.files), (15, 3));
         let top: Vec<u64> = m.largest.iter().map(|f| f.bytes).collect();

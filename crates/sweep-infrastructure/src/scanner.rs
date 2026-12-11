@@ -110,7 +110,8 @@ fn disk_size(meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     meta.len()
 }
 
-/// Reads `dir`, adds its files, then folds its subdirectories in parallel (rayon work
+/// Reads `dir`, adds its files (all before any subdirectory, as [`DirSummary`] requires),
+/// then folds its subdirectories in parallel (rayon work
 /// stealing). Only per-directory summaries are alive at any time, never the file list.
 fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
     if ctx.cancel.load(Ordering::Relaxed) {
@@ -120,7 +121,6 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
         return sum;
     };
     let mut subdirs = Vec::new();
-    let mut has_cargo = false;
     for entry in read.flatten() {
         ctx.progress.fetch_add(1, Ordering::Relaxed);
         let Ok(kind) = entry.file_type() else {
@@ -130,12 +130,12 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
             subdirs.push(entry.path());
             continue;
         }
-        has_cargo |= entry.file_name() == "Cargo.toml";
         // DirEntry::metadata does not follow symlinks, so a link counts as itself.
         let size = entry
             .metadata()
             .map_or(0, |m| disk_size(&m, &ctx.seen_links));
-        sum.add_file(size, || entry.path());
+        let name = entry.file_name();
+        sum.add_file(&name.to_string_lossy(), size, || entry.path());
     }
     let kids = subdirs
         .into_par_iter()
@@ -143,7 +143,7 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
             || sum.sibling(),
             |mut acc, path| {
                 let child = summarize(&path, DirSummary::new(ctx.top), ctx);
-                acc.add_dir(path, child, has_cargo);
+                acc.add_dir(path, child);
                 acc
             },
         )

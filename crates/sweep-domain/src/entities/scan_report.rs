@@ -1,3 +1,4 @@
+use crate::services::file_kind::{FileCategory, Language};
 use crate::services::junk::JunkKind;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -30,4 +31,24 @@ pub struct ScanReport {
     pub largest_files: Vec<SizedPath>,
     /// Outermost junk directories (nested junk is folded into its parent), largest first.
     pub junk: Vec<JunkCandidate>,
+    /// Bytes and file counts per file type, largest first (empty types omitted).
+    pub categories: Vec<CategoryStat>,
+    /// Source files per language outside dependency/build folders, most files first.
+    pub languages: Vec<LanguageStat>,
+}
+
+/// Size of one file type within a scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryStat {
+    pub category: FileCategory,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// Source files of one language within a scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanguageStat {
+    pub language: Language,
+    pub bytes: u64,
+    pub files: u64,
 }
