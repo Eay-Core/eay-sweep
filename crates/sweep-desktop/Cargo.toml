@@ -14,3 +14,6 @@ sweep-infrastructure = { path = "../sweep-infrastructure" }
 eayui-core = { path = "../../../eayui/crates/eayui-core" }
 eayui-components = { path = "../../../eayui/crates/eayui-components" }
 tokio.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rfd = "0.18.0"

@@ -1,9 +1,10 @@
+use crate::use_cases::analyze_disk::DirSummary;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::action_plan::{ActionPlan, ActionStep};
+use sweep_domain::entities::history::CleanupRecord;
 use sweep_domain::error::DomainError;
 use thiserror::Error;
-use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -31,17 +32,30 @@ pub struct ScannedFile {
 #[async_trait]
 pub trait FileScannerPort: Send + Sync {
     async fn scan_directory(&self, root: &Path) -> Result<Vec<ScannedFile>, AppError>;
+
+    /// Blocking: walks `root` and folds it bottom-up into one [`DirSummary`], built with
+    /// [`DirSummary::root`] / [`DirSummary::add_file`] / [`DirSummary::add_dir`] /
+    /// [`DirSummary::merge`]. Never holds the full file list. Run it off the async executor.
+    fn summarize_directory(&self, root: &Path, top_files: usize) -> Result<DirSummary, AppError>;
+
+    /// Blocking: regular files of at least `min_size` bytes under `root`, skipping symlinks,
+    /// repeat hard links, `.git` and dependency/build folders. `size` is the logical length.
+    fn list_files(&self, root: &Path, min_size: u64) -> Result<Vec<ScannedFile>, AppError>;
 }
 
-#[async_trait]
+/// Blocking content hash; called from many threads at once.
 pub trait ContentHasherPort: Send + Sync {
-    async fn hash_partial(&self, path: &Path) -> Result<String, AppError>;
-    async fn hash_full(&self, path: &Path) -> Result<String, AppError>;
+    /// Hash of the first `limit` bytes, or of the whole file when `limit` is `None`.
+    fn hash(&self, path: &Path, limit: Option<u64>) -> Result<[u8; 32], AppError>;
 }
 
 #[async_trait]
 pub trait FileOperationPort: Send + Sync {
-    async fn execute_step(&self, step: &ActionStep) -> Result<(), AppError>;
+    /// Runs one step. For a Trash step, returns where the item landed when the OS says so.
+    async fn execute_step(&self, step: &ActionStep) -> Result<Option<PathBuf>, AppError>;
+
+    /// Moves `in_trash` back to `original`. Never overwrites an existing `original`.
+    async fn restore(&self, in_trash: &Path, original: &Path) -> Result<(), AppError>;
 }
 
 #[async_trait]
@@ -53,8 +67,10 @@ pub trait AiAgentPort: Send + Sync {
     ) -> Result<ActionPlan, AppError>;
 }
 
-#[async_trait]
+/// Blocking store of executed cleanups, oldest first.
 pub trait HistoryRepoPort: Send + Sync {
-    async fn record_executed_plan(&self, plan: &ActionPlan) -> Result<(), AppError>;
-    async fn get_plan_for_rollback(&self, plan_id: Uuid) -> Result<Option<ActionPlan>, AppError>;
+    /// All records; an empty list when nothing was stored yet.
+    fn load(&self) -> Result<Vec<CleanupRecord>, AppError>;
+    /// Replaces the stored records.
+    fn save(&self, records: &[CleanupRecord]) -> Result<(), AppError>;
 }

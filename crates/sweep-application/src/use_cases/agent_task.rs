@@ -1,7 +1,9 @@
 use crate::ports::{AiAgentPort, AppError, FileOperationPort, FileScannerPort, HistoryRepoPort};
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use sweep_domain::entities::action_plan::ActionPlan;
+use sweep_domain::entities::history::{CleanupRecord, TrashedItem};
 use sweep_domain::services::safety_guard::SafetyGuard;
 
 pub struct AgentTaskUseCase {
@@ -55,11 +57,28 @@ impl AgentTaskUseCase {
     pub async fn commit_plan(&self, plan: &ActionPlan) -> Result<(), AppError> {
         SafetyGuard::validate_plan(plan)?;
 
+        let mut items = Vec::new();
         for step in &plan.steps {
-            self.executor.execute_step(step).await?;
+            let in_trash = self.executor.execute_step(step).await?;
+            items.push(TrashedItem {
+                original: step.source_path.clone(),
+                in_trash,
+                bytes: 0,
+                restored: false,
+            });
         }
 
-        self.history.record_executed_plan(plan).await?;
-        Ok(())
+        let mut records = self.history.load()?;
+        records.push(CleanupRecord::new(target_root(plan), "item", items));
+        self.history.save(&records)
     }
+}
+
+/// Parent folder of the plan's first step (empty when the plan has no steps).
+fn target_root(plan: &ActionPlan) -> PathBuf {
+    plan.steps
+        .first()
+        .and_then(|s| s.source_path.parent())
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
