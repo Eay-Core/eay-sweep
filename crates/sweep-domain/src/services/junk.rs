@@ -12,6 +12,16 @@ pub enum JunkKind {
 }
 
 impl JunkKind {
+    /// Every kind, in display order.
+    pub const ALL: [JunkKind; 6] = [
+        JunkKind::NodeModules,
+        JunkKind::RustTarget,
+        JunkKind::PythonCache,
+        JunkKind::GradleCache,
+        JunkKind::XcodeDerivedData,
+        JunkKind::JsBuildCache,
+    ];
+
     /// Short human-readable label for UI and plan reasons.
     pub fn label(self) -> &'static str {
         match self {

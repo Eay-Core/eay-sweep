@@ -7,19 +7,30 @@ use eayui_core::app::{EayApp, run_app};
 use eayui_core::{ActionId, EayTheme, NodeId, UiArena};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use sweep_domain::entities::scan_report::JunkCandidate;
+use sweep_domain::entities::scan_report::{JunkCandidate, ScanReport};
+use sweep_domain::services::junk::JunkKind;
 use worker::{Status, Worker};
 
 pub const ACT_SCAN: ActionId = 1;
-pub const ACT_UP: ActionId = 2;
-pub const ACT_TRASH_OPEN: ActionId = 3;
-pub const ACT_TRASH_CANCEL: ActionId = 4;
-pub const ACT_TRASH_CONFIRM: ActionId = 5;
-pub const ACT_SELECT_ALL: ActionId = 6;
-pub const ACT_SELECT_NONE: ActionId = 7;
+pub const ACT_CANCEL_SCAN: ActionId = 2;
+pub const ACT_PICK_FOLDER: ActionId = 3;
+pub const ACT_TRASH_OPEN: ActionId = 4;
+pub const ACT_TRASH_CANCEL: ActionId = 5;
+pub const ACT_TRASH_CONFIRM: ActionId = 6;
+pub const ACT_SELECT_ALL: ActionId = 7;
+pub const ACT_SELECT_NONE: ActionId = 8;
+pub const ACT_TOAST_DISMISS: ActionId = 9;
+pub const ACT_TAB_BASE: ActionId = 20;
 pub const ACT_ROOT_BASE: ActionId = 100;
 pub const ACT_DRILL_BASE: ActionId = 200;
-pub const ACT_JUNK_BASE: ActionId = 1000;
+pub const ACT_CRUMB_BASE: ActionId = 300;
+pub const ACT_GROUP_TOGGLE_BASE: ActionId = 400;
+pub const ACT_GROUP_EXPAND_BASE: ActionId = 500;
+pub const ACT_JUNK_BASE: ActionId = 10_000;
+
+pub const TAB_OVERVIEW: usize = 0;
+pub const TAB_JUNK: usize = 1;
+pub const TAB_FILES: usize = 2;
 
 pub struct SweepApp {
     theme: EayTheme,
@@ -28,6 +39,9 @@ pub struct SweepApp {
     worker: Worker,
     selected: HashSet<PathBuf>,
     confirm_open: bool,
+    tab: usize,
+    expanded: HashSet<JunkKind>,
+    toast_dismissed: bool,
 }
 
 impl SweepApp {
@@ -51,6 +65,9 @@ impl SweepApp {
             worker: Worker::new(),
             selected: HashSet::new(),
             confirm_open: false,
+            tab: TAB_OVERVIEW,
+            expanded: HashSet::new(),
+            toast_dismissed: false,
         };
         // An explicit folder argument means "scan this now".
         if arg.is_some() {
@@ -65,31 +82,58 @@ impl SweepApp {
         }
         self.root = root;
         self.selected.clear();
+        self.expanded.clear();
         self.worker.scan(self.root.clone());
     }
 
-    /// Junk candidates from the current report, optionally only the selected ones.
-    fn junk(&self, only_selected: bool) -> Vec<JunkCandidate> {
+    fn with_report<T>(&self, f: impl FnOnce(&ScanReport) -> T) -> Option<T> {
         match &*self.worker.status() {
-            Status::Ready { report, .. } => report
-                .junk
-                .iter()
-                .filter(|j| !only_selected || self.selected.contains(&j.path))
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
+            Status::Ready { report, .. } => Some(f(report)),
+            _ => None,
         }
     }
 
-    fn child_dir(&self, index: usize) -> Option<PathBuf> {
-        match &*self.worker.status() {
-            Status::Ready { report, .. } => report
-                .children
-                .get(index)
-                .map(|c| c.path.clone())
-                .filter(|p| p.is_dir()),
-            _ => None,
+    fn pick_folder(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_directory(&self.root)
+            .pick_folder()
+        else {
+            return;
+        };
+        if !self.roots.contains(&dir) {
+            self.roots.insert(0, dir.clone());
         }
+        self.scan(dir);
+    }
+
+    fn toggle_group(&mut self, kind: JunkKind) {
+        let paths: Vec<PathBuf> = self
+            .with_report(|r| {
+                r.junk
+                    .iter()
+                    .filter(|j| j.kind == kind)
+                    .map(|j| j.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.iter().all(|p| self.selected.contains(p)) {
+            paths.iter().for_each(|p| {
+                self.selected.remove(p);
+            });
+        } else {
+            self.selected.extend(paths);
+        }
+    }
+
+    fn selected_junk(&self) -> Vec<JunkCandidate> {
+        self.with_report(|r| {
+            r.junk
+                .iter()
+                .filter(|j| self.selected.contains(&j.path))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -103,43 +147,74 @@ impl EayApp for SweepApp {
     }
 
     fn on_action(&mut self, action: ActionId) {
+        let index = |base: ActionId| (action - base) as usize;
         match action {
             ACT_SCAN => self.scan(self.root.clone()),
-            ACT_UP => {
-                if let Some(parent) = self.root.parent().map(Path::to_path_buf) {
-                    self.scan(parent);
-                }
-            }
+            ACT_CANCEL_SCAN => self.worker.cancel(),
+            ACT_PICK_FOLDER => self.pick_folder(),
             ACT_TRASH_OPEN => self.confirm_open = !self.selected.is_empty(),
             ACT_TRASH_CANCEL => self.confirm_open = false,
             ACT_TRASH_CONFIRM => {
                 self.confirm_open = false;
-                let items = self.junk(true);
+                let items = self.selected_junk();
                 self.selected.clear();
                 if !items.is_empty() {
+                    self.toast_dismissed = false;
                     self.worker.clean(self.root.clone(), items);
                 }
             }
             ACT_SELECT_ALL => {
-                self.selected = self.junk(false).into_iter().map(|j| j.path).collect()
+                let all = self.with_report(|r| r.junk.iter().map(|j| j.path.clone()).collect());
+                self.selected = all.unwrap_or_default();
             }
             ACT_SELECT_NONE => self.selected.clear(),
+            ACT_TOAST_DISMISS => self.toast_dismissed = true,
+            a if (ACT_TAB_BASE..ACT_TAB_BASE + 3).contains(&a) => self.tab = index(ACT_TAB_BASE),
             a if (ACT_ROOT_BASE..ACT_DRILL_BASE).contains(&a) => {
-                if let Some(r) = self.roots.get((a - ACT_ROOT_BASE) as usize).cloned() {
+                if let Some(r) = self.roots.get(index(ACT_ROOT_BASE)).cloned() {
                     self.scan(r);
                 }
             }
-            a if (ACT_DRILL_BASE..ACT_JUNK_BASE).contains(&a) => {
-                if let Some(dir) = self.child_dir((a - ACT_DRILL_BASE) as usize) {
+            a if (ACT_DRILL_BASE..ACT_CRUMB_BASE).contains(&a) => {
+                let dir = self
+                    .with_report(|r| {
+                        r.children
+                            .get(index(ACT_DRILL_BASE))
+                            .map(|c| c.path.clone())
+                    })
+                    .flatten()
+                    .filter(|p| p.is_dir());
+                if let Some(dir) = dir {
                     self.scan(dir);
                 }
             }
-            a if a >= ACT_JUNK_BASE => {
-                let junk = self.junk(false);
-                if let Some(j) = junk.get((a - ACT_JUNK_BASE) as usize)
-                    && !self.selected.remove(&j.path)
+            a if (ACT_CRUMB_BASE..ACT_GROUP_TOGGLE_BASE).contains(&a) => {
+                let crumbs: Vec<&Path> = self.root.ancestors().collect();
+                // Crumbs are shown root-first, ancestors() is leaf-first.
+                if let Some(dir) = crumbs.iter().rev().nth(index(ACT_CRUMB_BASE)) {
+                    let dir = dir.to_path_buf();
+                    self.scan(dir);
+                }
+            }
+            a if (ACT_GROUP_TOGGLE_BASE..ACT_GROUP_EXPAND_BASE).contains(&a) => {
+                if let Some(&kind) = JunkKind::ALL.get(index(ACT_GROUP_TOGGLE_BASE)) {
+                    self.toggle_group(kind);
+                }
+            }
+            a if (ACT_GROUP_EXPAND_BASE..ACT_GROUP_EXPAND_BASE + 100).contains(&a) => {
+                if let Some(&kind) = JunkKind::ALL.get(index(ACT_GROUP_EXPAND_BASE))
+                    && !self.expanded.remove(&kind)
                 {
-                    self.selected.insert(j.path.clone());
+                    self.expanded.insert(kind);
+                }
+            }
+            a if a >= ACT_JUNK_BASE => {
+                if let Some(path) = self
+                    .with_report(|r| r.junk.get(index(ACT_JUNK_BASE)).map(|j| j.path.clone()))
+                    .flatten()
+                    && !self.selected.remove(&path)
+                {
+                    self.selected.insert(path);
                 }
             }
             _ => {}
