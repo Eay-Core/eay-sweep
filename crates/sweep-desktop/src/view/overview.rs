@@ -54,33 +54,30 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         Column(w_full, gap: t.space.sm, children: [
             TreemapCanvas(&cells, map_w, 300.0),
             if has_library {
-                Text(
+                // Fixed width: otherwise the wrapped text is measured narrow and stretches the card.
+                Container(w: map_w, child: Text(
                     "Library is mostly app data and caches managed by macOS and your apps; prefer cleaning it from inside those apps.",
                     color: c.text_muted,
                     size: t.type_scale.caption,
-                )
+                ))
             }
         ])
     );
     let treemap = card(arena, t, "Space by item — click to drill in", treemap);
 
     let total = r.total_bytes.max(1) as f32;
-    let bar_w = 120.0;
+    let bar_w = 64.0;
     let list = ui!(arena, t =>
-        Column(w_full, gap: 2.0, children: [
+        Column(w_full, gap: 0.0, children: [
             for (i, s) in r.children.iter().take(LIST_ROWS).enumerate() {
                 let frac = s.bytes as f32 / total;
-                Row(w_full, items_center, gap: t.space.sm, p: t.space.xs, rounded: t.radius.md, hover_bg: c.hover, on_click: ACT_DRILL_BASE + i as u64, children: [
-                    Column(grow: 1.0, gap: 2.0, children: [
-                        Text(rel(r, &s.path), size: t.type_scale.small, no_wrap: true),
-                        Container(w: bar_w, h: 4.0, bg: c.border, rounded: 2.0, child:
-                            Container(w: (bar_w * frac).max(2.0), h: 4.0, bg: c.accent, rounded: 2.0)
-                        ),
-                    ]),
-                    Column(items_end, children: [
-                        Text(format_bytes(s.bytes), size: t.type_scale.small, weight: SemiBold),
-                        Text(format!("{:.1}%", frac * 100.0), size: t.type_scale.caption, color: c.text_muted),
-                    ]),
+                Row(w_full, items_center, gap: t.space.sm, px: t.space.xs, py: 5.0, rounded: t.radius.md, hover_bg: c.hover, on_click: ACT_DRILL_BASE + i as u64, children: [
+                    Container(grow: 1.0, min_w: 0.0, child: Text(rel(r, &s.path), size: t.type_scale.small, no_wrap: true)),
+                    Container(w: bar_w, h: 4.0, bg: c.border, rounded: 2.0, child:
+                        Container(w: (bar_w * frac).max(2.0), h: 4.0, bg: c.accent, rounded: 2.0)
+                    ),
+                    Row(w: 68.0, justify_end, child: Text(format_bytes(s.bytes), size: t.type_scale.small, weight: SemiBold, no_wrap: true)),
+                    Row(w: 44.0, justify_end, child: Text(format!("{:.1}%", frac * 100.0), size: t.type_scale.caption, color: c.text_muted, no_wrap: true)),
                 ])
             }
         ])
@@ -141,12 +138,18 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
 fn breakdown(r: &ScanReport, avail: f32, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let total = r.total_bytes.max(1) as f32;
+    let side_by_side = avail >= 900.0;
+    let card_w = if side_by_side {
+        (avail - t.space.md) / 2.0
+    } else {
+        avail
+    } - 2.0 * t.space.md;
     let types = ui!(arena, t =>
-        Column(w_full, gap: t.space.sm, children: [
+        Column(w_full, gap: 6.0, children: [
             for cat in &r.categories {
                 let frac = cat.bytes as f32 / total;
                 bar_row(
-                    arena, t,
+                    arena, t, card_w,
                     cat.category.label(),
                     format!("{} · {}", format_bytes(cat.bytes), plural(cat.files, "file")),
                     frac,
@@ -162,10 +165,10 @@ fn breakdown(r: &ScanReport, avail: f32, arena: &mut UiArena, t: &EayTheme) -> N
         ui!(arena, t => Text("No source code outside dependency and build folders.", color: c.text_muted, size: t.type_scale.small))
     } else {
         ui!(arena, t =>
-            Column(w_full, gap: t.space.sm, children: [
+            Column(w_full, gap: 6.0, children: [
                 for l in r.languages.iter().take(LANGUAGES) {
                     bar_row(
-                        arena, t,
+                        arena, t, card_w,
                         l.language.label(),
                         format!("{} · {}", plural(l.files, "file"), format_bytes(l.bytes)),
                         l.files as f32 / max_files,
@@ -178,7 +181,7 @@ fn breakdown(r: &ScanReport, avail: f32, arena: &mut UiArena, t: &EayTheme) -> N
     };
     let langs = card(arena, t, "Languages", langs);
 
-    if avail >= 900.0 {
+    if side_by_side {
         ui!(arena, t =>
             Row(w_full, gap: t.space.md, items_start, children: [
                 Container(grow: 1.0, basis: 0.0, child: types),
@@ -194,20 +197,22 @@ fn breakdown(r: &ScanReport, avail: f32, arena: &mut UiArena, t: &EayTheme) -> N
 fn bar_row(
     arena: &mut UiArena,
     t: &EayTheme,
+    card_w: f32,
     label: &str,
     value: String,
     frac: f32,
     color: eayui_core::Rgba,
 ) -> NodeId {
     let c = &t.colors;
-    let bar_w = 160.0;
+    let (label_w, value_w) = (110.0, 150.0);
+    let bar_w = (card_w - label_w - value_w - 2.0 * t.space.sm).max(40.0);
     ui!(arena, t =>
-        Row(w_full, items_center, gap: t.space.md, children: [
-            Container(w: 150.0, child: Text(label, size: t.type_scale.small, no_wrap: true)),
+        Row(w_full, items_center, gap: t.space.sm, children: [
+            Container(w: label_w, child: Text(label, size: t.type_scale.small, no_wrap: true)),
             Container(w: bar_w, h: 6.0, bg: c.border, rounded: 3.0, child:
                 Container(w: (bar_w * frac.clamp(0.0, 1.0)).max(2.0), h: 6.0, bg: color, rounded: 3.0)
             ),
-            Text(value, size: t.type_scale.caption, color: c.text_muted, no_wrap: true),
+            Row(w: value_w, justify_end, child: Text(value, size: t.type_scale.caption, color: c.text_muted, no_wrap: true)),
         ])
     )
 }
