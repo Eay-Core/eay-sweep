@@ -1,7 +1,9 @@
 mod dupes;
+mod files;
 mod history;
 
 pub use dupes::DupState;
+pub use files::FilesState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -68,6 +70,8 @@ struct Shared {
     results: HashMap<PathBuf, Outcome>,
     dup_jobs: HashMap<PathBuf, dupes::DupJob>,
     dup_results: HashMap<PathBuf, dupes::DupOutcome>,
+    files_jobs: HashMap<PathBuf, files::FilesJob>,
+    files_results: HashMap<PathBuf, files::FilesOutcome>,
     /// Executed cleanups, oldest first (mirrors the history file).
     records: Vec<CleanupRecord>,
     notice: Option<Notice>,
@@ -202,10 +206,9 @@ impl Worker {
             if let Ok(out) = &result
                 && !out.trashed.is_empty()
             {
-                dupes::prune(
-                    &mut s,
-                    &out.trashed.iter().map(|t| t.original.clone()).collect(),
-                );
+                let trashed = out.trashed.iter().map(|t| t.original.clone()).collect();
+                dupes::prune(&mut s, &trashed);
+                files::prune(&mut s, &trashed);
                 let record = CleanupRecord::new(root.clone(), noun, out.trashed.clone());
                 s.records.push(record);
             }

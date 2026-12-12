@@ -69,9 +69,10 @@ impl Worker {
         }
     }
 
-    /// Number of duplicate searches in progress.
+    /// Number of duplicate searches and file listings in progress.
     pub fn dup_running(&self) -> usize {
-        lock(&self.shared).dup_jobs.len()
+        let s = lock(&self.shared);
+        s.dup_jobs.len() + s.files_jobs.len()
     }
 
     /// Starts a background search for duplicates of at least `min_size` bytes under `root`.
