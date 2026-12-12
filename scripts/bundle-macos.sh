@@ -10,8 +10,9 @@ version=$(cargo pkgid -p sweep-desktop | sed 's/.*[#@]//')
 app=target/release/eay-sweep.app
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/eay-sweep "$app/Contents/MacOS/eay-sweep"
+cp assets/eay-sweep.icns "$app/Contents/Resources/eay-sweep.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -22,6 +23,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>eay-sweep</string>
   <key>CFBundleDisplayName</key><string>eay-sweep</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>eay-sweep</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>

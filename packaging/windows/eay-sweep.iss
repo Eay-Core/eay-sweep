@@ -33,7 +33,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
-UninstallDisplayIcon={app}\eay-sweep.exe
+SetupIconFile=..\..\assets\eay-sweep.ico
+UninstallDisplayIcon={app}\eay-sweep.ico
 UninstallDisplayName=eay-sweep
 
 [Tasks]
@@ -41,10 +42,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\eay-sweep.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\eay-sweep"; Filename: "{app}\eay-sweep.exe"
-Name: "{autodesktop}\eay-sweep"; Filename: "{app}\eay-sweep.exe"; Tasks: desktopicon
+Name: "{autoprograms}\eay-sweep"; Filename: "{app}\eay-sweep.exe"; IconFilename: "{app}\eay-sweep.ico"
+Name: "{autodesktop}\eay-sweep"; Filename: "{app}\eay-sweep.exe"; IconFilename: "{app}\eay-sweep.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\eay-sweep.exe"; Description: "{cm:LaunchProgram,eay-sweep}"; Flags: nowait postinstall skipifsilent
