@@ -2,9 +2,12 @@ name: Release
 
 # Push a tag like v0.2.0 after bumping [workspace.package] version and adding a
 # "## [0.2.0]" section to CHANGELOG.md. Tags with a hyphen (v0.2.0-rc.1) become prereleases.
+# Run it by hand on a branch (Actions > Release > Run workflow) to build the packages as
+# workflow artifacts without publishing anything.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -23,6 +26,7 @@ defaults:
 jobs:
   preflight:
     name: Tag matches version and changelog
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -45,11 +49,14 @@ jobs:
 
   verify:
     needs: preflight
+    # Also runs for a manual dry run, where preflight is skipped.
+    if: ${{ !failure() && !cancelled() }}
     uses: ./.github/workflows/ci.yml
 
   build:
     name: Build (${{ matrix.name }})
     needs: verify
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,7 +69,7 @@ jobs:
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     env:
-      ASSET: eay-sweep-${{ github.ref_name }}-${{ matrix.name }}
+      ASSET: eay-sweep-${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,11 +82,20 @@ jobs:
           ./scripts/bundle-macos.sh
           ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
 
-      - name: Package Windows exe
+      - name: Package Windows exe and installer
         if: runner.os == 'Windows'
+        env:
+          MSYS_NO_PATHCONV: "1"
         run: |
           cargo build --release --locked -p sweep-desktop
           7z a "$ASSET.zip" ./target/release/eay-sweep.exe
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -x "$iscc" ] || choco install innosetup -y --no-progress
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "$iscc" /Qp "/DAppVersion=$version" \
+            "/DSourceExe=$(cygpath -w "$PWD/target/release/eay-sweep.exe")" \
+            "/DOutputName=$ASSET-setup" "/O$(cygpath -w "$PWD")" \
+            packaging/windows/eay-sweep.iss
 
       - name: Package Linux binary
         if: runner.os == 'Linux'
@@ -90,12 +106,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: eay-sweep/${{ env.ASSET }}.*
+          path: eay-sweep/${{ env.ASSET }}*
           if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
     needs: [preflight, build]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,7 +144,8 @@ jobs:
           | Platform | File |
           | --- | --- |
           | macOS (Apple Silicon) | \`eay-sweep-$TAG-macos-arm64.zip\` |
-          | Windows (x64) | \`eay-sweep-$TAG-windows-x64.zip\` |
+          | Windows (x64) installer | \`eay-sweep-$TAG-windows-x64-setup.exe\` |
+          | Windows (x64) portable | \`eay-sweep-$TAG-windows-x64.zip\` |
           | Linux (x64) | \`eay-sweep-$TAG-linux-x64.tar.gz\` |
 
           Check a download against \`SHA256SUMS.txt\` with \`shasum -a 256 -c SHA256SUMS.txt --ignore-missing\`.

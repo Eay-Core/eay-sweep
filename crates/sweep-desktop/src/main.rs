@@ -10,10 +10,12 @@ use eayui_core::{ActionId, EayTheme, NodeId, UiArena};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use sweep_application::use_cases::clean_junk::TrashItem;
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::junk::JunkKind;
+use sweep_infrastructure::drives::{Drive, list_drives};
 use sweep_infrastructure::history_repo::JsonHistoryRepo;
 use worker::{DupState, RootState, Worker};
 
@@ -45,6 +47,8 @@ pub const ACT_DRILL_BASE: ActionId = 200;
 pub const ACT_CRUMB_BASE: ActionId = 300;
 pub const ACT_GROUP_TOGGLE_BASE: ActionId = 400;
 pub const ACT_GROUP_EXPAND_BASE: ActionId = 500;
+/// Plus the drive's index in [`SweepApp::drives`].
+pub const ACT_DRIVE_BASE: ActionId = 600;
 /// Plus the record's index in the history (oldest first).
 pub const ACT_UNDO_BASE: ActionId = 1_000;
 pub const ACT_JUNK_BASE: ActionId = 10_000;
@@ -53,6 +57,7 @@ pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
 
 /// Smaller files are not worth comparing.
 pub const DUP_MIN_SIZE: u64 = 1024 * 1024;
+const DRIVES_TTL: Duration = Duration::from_secs(5);
 
 pub const PAGE_OVERVIEW: usize = 0;
 pub const PAGE_JUNK: usize = 1;
@@ -67,6 +72,9 @@ pub struct SweepApp {
     theme: EayTheme,
     root: PathBuf,
     roots: Vec<PathBuf>,
+    /// Mounted drives, re-read at most every [`DRIVES_TTL`] (on the next click).
+    drives: Vec<Drive>,
+    drives_at: Instant,
     worker: Worker,
     selected: HashSet<PathBuf>,
     confirm_open: bool,
@@ -98,6 +106,8 @@ impl SweepApp {
             theme: EayTheme::default(),
             root,
             roots,
+            drives: list_drives(),
+            drives_at: Instant::now(),
             worker: history_file().map_or_else(Worker::default, |p| {
                 Worker::with_history(Arc::new(JsonHistoryRepo::new(p)))
             }),
@@ -266,6 +276,10 @@ impl EayApp for SweepApp {
 
     fn on_action(&mut self, action: ActionId) {
         let index = |base: ActionId| (action - base) as usize;
+        if self.drives_at.elapsed() > DRIVES_TTL {
+            self.drives = list_drives();
+            self.drives_at = Instant::now();
+        }
         match action {
             ACT_SCAN => self.rescan(),
             ACT_CANCEL_SCAN => self.worker.cancel(&self.root),
@@ -364,6 +378,12 @@ impl EayApp for SweepApp {
                     self.toggle_group(kind);
                 }
             }
+            a if (ACT_DRIVE_BASE..ACT_UNDO_BASE).contains(&a) => {
+                if let Some(d) = self.drives.get(index(ACT_DRIVE_BASE)) {
+                    self.page = PAGE_OVERVIEW;
+                    self.open(d.mount.clone());
+                }
+            }
             a if (ACT_GROUP_EXPAND_BASE..ACT_GROUP_EXPAND_BASE + 100).contains(&a) => {
                 if let Some(&kind) = JunkKind::ALL.get(index(ACT_GROUP_EXPAND_BASE))
                     && !self.expanded.remove(&kind)
@@ -417,16 +437,16 @@ fn history_file() -> Option<PathBuf> {
     Some(dir.join("eay-sweep/history.json"))
 }
 
+/// Worker key for the Windows Recycle Bin.
+pub const RECYCLE_BIN: &str = "Recycle Bin";
+
 /// The folder scanned to show the Trash size.
 pub fn trash_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(home_dir()?.join(".Trash"))
     } else if cfg!(windows) {
-        // shortcut: system drive only, and it lists the per-user SID folders (others'
-        // are unreadable and skipped); list via trash::os_limited if that reads badly.
-        let mut bin = std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into());
-        bin.push("\\$Recycle.Bin");
-        Some(bin.into())
+        // Not a real folder: the worker reads every drive's Recycle Bin through the OS API.
+        Some(PathBuf::from(RECYCLE_BIN))
     } else {
         let data = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)

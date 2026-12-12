@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Drives:** every mounted drive or partition is listed in the sidebar and at the top of the Overview, with used and free space. Click one to scan it. This covers `C:`, `D:` and the rest on Windows, the startup disk and `/Volumes/*` on macOS, and `/`, `/home` and media/mnt mounts on Linux.
+- **Windows installer:** the release now includes `windows-x64-setup.exe`. It installs per user without an admin prompt, adds a Start Menu shortcut (desktop shortcut optional) and registers an uninstaller under Apps & features. The portable zip is still published.
+
+### Changed
+
+- **Windows Trash page:** now reads the Recycle Bin of every drive through the Windows API and lists each item by its original path, instead of scanning `C:\$Recycle.Bin`. Emptying the Trash refreshes every cached folder report.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

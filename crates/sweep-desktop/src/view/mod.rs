@@ -1,3 +1,4 @@
+mod drives;
 mod dupes;
 mod files;
 mod history;
@@ -42,6 +43,12 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         (PAGE_FILES, Some(r)) => files::view(r, arena, t),
         (_, Some(r)) => overview::view(r, arena, t),
         (_, None) => status_view(app, &state, arena, t),
+    };
+    let content = match (app.page, drives::view(app, arena, t)) {
+        (PAGE_OVERVIEW, Some(d)) => {
+            ui!(arena, t => Column(w_full, gap: t.space.md, children: [d, content]))
+        }
+        _ => content,
     };
     let confirm = match report {
         Some(r) if app.confirm_open => {
@@ -191,7 +198,7 @@ fn sidebar(
         })
         .collect();
     // A folder reached by drilling in or the breadcrumb is shown too while it is current.
-    if !app.roots.contains(&app.root) {
+    if !app.roots.contains(&app.root) && !app.drives.iter().any(|d| d.mount == app.root) {
         let item = SidebarItem::new(
             root_label(&app.root),
             true,
@@ -205,6 +212,20 @@ fn sidebar(
         });
     }
     locations.push(SidebarItem::new("Choose folder…", false, ACT_PICK_FOLDER).icon(IconKind::Plus));
+    let drives: Vec<SidebarItem> = app
+        .drives
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let item = SidebarItem::new(&d.label, d.mount == app.root, ACT_DRIVE_BASE + i as u64)
+                .icon(IconKind::Folder);
+            if running.contains(&d.mount) {
+                item.badge("…")
+            } else {
+                item.badge(format!("{} free", format_bytes(d.available)))
+            }
+        })
+        .collect();
     let groups = [
         SidebarGroup::new(
             "Analyze",
@@ -222,6 +243,7 @@ fn sidebar(
                 item("History & Undo", PAGE_HISTORY, IconKind::Clock),
             ],
         ),
+        SidebarGroup::new("Drives", drives),
         SidebarGroup::new("Locations", locations),
         SidebarGroup::new(
             "Coming soon",
