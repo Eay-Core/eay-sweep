@@ -311,33 +311,33 @@ mod tests {
             2,
         );
         assert_eq!((r.total_bytes, r.file_count, r.dir_count), (560, 6, 8));
-        let children: Vec<(&str, u64)> = r
+        let children: Vec<(&Path, u64)> = r
             .children
             .iter()
-            .map(|c| (c.path.to_str().unwrap(), c.bytes))
+            .map(|c| (c.path.as_path(), c.bytes))
             .collect();
         assert_eq!(
             children,
             [
-                ("/r/app", 501),
-                ("/r/web", 50),
-                ("/r/notes", 7),
-                ("/r/readme.md", 2)
+                (Path::new("/r/app"), 501),
+                (Path::new("/r/web"), 50),
+                (Path::new("/r/notes"), 7),
+                (Path::new("/r/readme.md"), 2)
             ]
         );
         let top: Vec<u64> = r.largest_files.iter().map(|f| f.bytes).collect();
         assert_eq!(top, [500, 30]);
         // Nested node_modules folds into the outer one; `notes/target` has no Cargo.toml.
-        let junk: Vec<(&str, JunkKind, u64)> = r
+        let junk: Vec<(&Path, JunkKind, u64)> = r
             .junk
             .iter()
-            .map(|j| (j.path.to_str().unwrap(), j.kind, j.bytes))
+            .map(|j| (j.path.as_path(), j.kind, j.bytes))
             .collect();
         assert_eq!(
             junk,
             [
-                ("/r/app/target", JunkKind::RustTarget, 500),
-                ("/r/web/node_modules", JunkKind::NodeModules, 50),
+                (Path::new("/r/app/target"), JunkKind::RustTarget, 500),
+                (Path::new("/r/web/node_modules"), JunkKind::NodeModules, 50),
             ]
         );
     }
