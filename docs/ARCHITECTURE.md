@@ -99,7 +99,7 @@ eay-sweep/
 │   │           └── sqlite_repo.rs  # SQLite (sqlx) for hash caching & undo history
 │   │
 │   └── sweep-desktop/              # [LAYER 4] eayui GPU App (Presentation Layer), binary `eay-sweep`
-│       ├── Cargo.toml              # eayui-core / eayui-components via local path deps
+│       ├── Cargo.toml              # eayui-core / eayui-components from crates.io
 │       └── src/
 │           ├── main.rs             # SweepApp (EayApp impl): state, action routing, composition root
 │           ├── worker.rs           # Background thread + tokio runtime; shared Status + progress counter

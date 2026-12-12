@@ -32,7 +32,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> Option<NodeId>
             format_bytes(d.total),
             if d.removable { " · removable" } else { "" }
         );
-        let mut row = ListRow::new(IconKind::Folder, &d.label, &desc);
+        let mut row = ListRow::new(IconKind::HardDrive, &d.label, &desc);
         row.trailing = vec![
             ui!(arena, t => ProgressBar(BAR_W, frac.clamp(0.0, 1.0), style: style)),
             kit::amount(arena, t, format!("{:.0}% used", frac * 100.0)),
