@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/eay-sweep-256.png" width="128" height="128" alt="eay-sweep icon"></p>
+
 # `eay-sweep`
 
 Desktop storage manager, junk/cache cleaner, file deduplicator, and AI-powered file organizer built in Rust and integrated into the **`eay-core`** ecosystem.
