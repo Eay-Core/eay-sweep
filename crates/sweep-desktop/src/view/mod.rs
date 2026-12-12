@@ -182,7 +182,7 @@ fn sidebar(
     {
         junk = junk.badge(format_bytes(r.junk.iter().map(|j| j.bytes).sum()));
     }
-    let mut trash_item = item("Trash", PAGE_TRASH, IconKind::Close);
+    let mut trash_item = item("Trash", PAGE_TRASH, IconKind::Trash);
     if let Some(trash) = trash_dir()
         && let RootState::Ready { report, .. } = app.worker.state(&trash)
         && report.unreadable.first() != Some(&trash)
@@ -235,7 +235,7 @@ fn sidebar(
         .enumerate()
         .map(|(i, d)| {
             let item = SidebarItem::new(&d.label, d.mount == app.root, ACT_DRIVE_BASE + i as u64)
-                .icon(IconKind::Folder);
+                .icon(IconKind::HardDrive);
             if running.contains(&d.mount) {
                 item.badge("…")
             } else {
