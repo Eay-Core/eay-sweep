@@ -219,8 +219,15 @@ mod tests {
                 .is_err()
         );
         assert!(matches!(
-            ex.execute_step(&step(ActionOperation::Trash, "/Users/a/.ssh/id"))
-                .await,
+            ex.execute_step(&step(
+                ActionOperation::Trash,
+                if cfg!(windows) {
+                    r"C:\Users\a\.ssh\id"
+                } else {
+                    "/Users/a/.ssh/id"
+                }
+            ))
+            .await,
             Err(AppError::Domain(_))
         ));
     }

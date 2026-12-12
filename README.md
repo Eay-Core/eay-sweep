@@ -31,4 +31,12 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 
 **Duplicates** compares files of 1 MB or more in three stages (size, first 8 KB, full BLAKE3 hash) and skips dependency/build folders, `.git` and hard links. Smart Select keeps the oldest or newest copy; the last copy of a file can never be selected.
 
-**History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.
+**History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (`%APPDATA%` on Windows, XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.
+
+## Releasing
+1. Bump `version` under `[workspace.package]` in `Cargo.toml`, then run `cargo check` to update `Cargo.lock`.
+2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` and update the links at the bottom.
+3. Merge to `main`, then tag it: `git tag vx.y.z && git push origin vx.y.z`.
+
+The [Release workflow](.github/workflows/release.yml) checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs CI, then builds macOS (arm64), Windows (x64) and Linux (x64) packages. It publishes them as a GitHub Release with the changelog section as release notes and a `SHA256SUMS.txt` file. Tags with a hyphen (`v0.2.0-rc.1`) become prereleases. CI builds against the `eayui` tag pinned in [.github/actions/setup/action.yml](.github/actions/setup/action.yml); bump it together with `Cargo.lock`.
+
