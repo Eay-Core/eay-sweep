@@ -39,8 +39,8 @@ impl FileOperationPort for TrashExecutor {
     }
 }
 
-/// Moves `path` to the Trash and returns where it landed. On macOS this asks
-/// NSFileManager directly (the `trash` crate drops the resulting location).
+/// Moves `path` to the Trash and returns where it landed, so Undo can find it again.
+/// On macOS this asks NSFileManager directly (the `trash` crate drops the resulting location).
 fn trash_item(path: &Path) -> Result<Option<PathBuf>, AppError> {
     #[cfg(target_os = "macos")]
     if let Some(p) = path.to_str() {
@@ -54,46 +54,79 @@ fn trash_item(path: &Path) -> Result<Option<PathBuf>, AppError> {
             .and_then(|u| u.path())
             .map(|s| PathBuf::from(s.to_string())));
     }
-    // Non-UTF-8 paths on macOS, and other platforms: no location, so no Undo.
     trash::delete(path).map_err(|e| AppError::Io(e.to_string()))?;
+    // Recycle Bin / freedesktop: the newest entry for this path is the one just made.
+    // A failed lookup only costs Undo, the file is already safely in the Trash.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(items) = trash::os_limited::list() {
+        return Ok(items
+            .into_iter()
+            .filter(|i| i.original_path() == path)
+            .max_by_key(|i| i.time_deleted)
+            .map(|i| PathBuf::from(i.id)));
+    }
+    // Non-UTF-8 paths on macOS: no location, so no Undo.
     Ok(None)
 }
 
 /// Moves an item back out of the Trash. Both paths come from the history file, so they are
-/// re-checked: the source must be inside a Trash folder, the target must pass
+/// re-checked: the source must be a live Trash entry, the target must pass
 /// [`SafetyGuard`] and must not exist (nothing is ever overwritten).
 fn restore_item(in_trash: &Path, original: &Path) -> Result<(), AppError> {
-    let inside_trash = in_trash.is_absolute()
-        && in_trash.components().any(|c| {
-            matches!(
-                c.as_os_str().to_str(),
-                Some(".Trash" | ".Trashes" | "Trash")
-            )
-        });
-    if !inside_trash || !original.is_absolute() {
-        return Err(AppError::Io(format!(
-            "refusing to restore {} to {}",
-            in_trash.display(),
-            original.display()
-        )));
+    if !in_trash.is_absolute() || !original.is_absolute() {
+        return Err(refuse(in_trash, original));
     }
     SafetyGuard::validate_path(original)?;
-    if in_trash.symlink_metadata().is_err() {
-        return Err(AppError::Io("no longer in the Trash".into()));
-    }
     if original.symlink_metadata().is_ok() {
         return Err(AppError::Io(
             "something already exists at the original path".into(),
         ));
     }
-    if let Some(parent) = original.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| AppError::Io(e.to_string()))?;
+    #[cfg(target_os = "macos")]
+    {
+        let inside_trash = in_trash.components().any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some(".Trash" | ".Trashes" | "Trash")
+            )
+        });
+        if !inside_trash {
+            return Err(refuse(in_trash, original));
+        }
+        if in_trash.symlink_metadata().is_err() {
+            return Err(AppError::Io("no longer in the Trash".into()));
+        }
+        if let Some(parent) = original.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AppError::Io(e.to_string()))?;
+        }
+        std::fs::rename(in_trash, original).map_err(|e| AppError::Io(e.to_string()))
     }
-    std::fs::rename(in_trash, original).map_err(|e| AppError::Io(e.to_string()))
+    // The OS Trash API is the source of truth: the id must be a live Trash entry
+    // that came from exactly this path.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let item = trash::os_limited::list()
+            .map_err(|e| AppError::Io(e.to_string()))?
+            .into_iter()
+            .find(|i| i.id == in_trash.as_os_str())
+            .ok_or_else(|| AppError::Io("no longer in the Trash".into()))?;
+        if item.original_path() != original {
+            return Err(refuse(in_trash, original));
+        }
+        trash::os_limited::restore_all([item]).map_err(|e| AppError::Io(e.to_string()))
+    }
 }
 
-/// Permanently empties the user's Trash by asking Finder, which works without Full Disk
-/// Access (macOS asks once for permission to control Finder). macOS only.
+fn refuse(in_trash: &Path, original: &Path) -> AppError {
+    AppError::Io(format!(
+        "refusing to restore {} to {}",
+        in_trash.display(),
+        original.display()
+    ))
+}
+
+/// Permanently empties the user's Trash. On macOS Finder does it, which works without
+/// Full Disk Access (macOS asks once for permission to control Finder).
 pub fn empty_trash() -> Result<(), AppError> {
     #[cfg(target_os = "macos")]
     {
@@ -110,9 +143,9 @@ pub fn empty_trash() -> Result<(), AppError> {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    Err(AppError::Io(
-        "emptying the Trash is only supported on macOS".into(),
-    ))
+    trash::os_limited::list()
+        .and_then(trash::os_limited::purge_all)
+        .map_err(|e| AppError::Io(e.to_string()))
 }
 
 #[cfg(test)]
@@ -133,6 +166,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn restore_moves_back_without_overwriting() {
         // Not the OS temp dir: SafetyGuard rightly refuses /var on macOS.

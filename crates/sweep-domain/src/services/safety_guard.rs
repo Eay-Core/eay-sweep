@@ -5,15 +5,17 @@ use std::path::Path;
 pub struct SafetyGuard;
 
 impl SafetyGuard {
+    /// Lowercase, `/`-separated. Windows entries match on any drive letter.
     const FORBIDDEN_PREFIXES: &'static [&'static str] = &[
-        "/System",
+        "/system",
         "/usr",
         "/bin",
         "/sbin",
         "/etc",
         "/var",
-        "C:\\Windows",
-        "C:\\Program Files",
+        "/windows",
+        "/program files",
+        "/programdata",
     ];
 
     const SENSITIVE_SEGMENTS: &'static [&'static str] =
@@ -24,17 +26,23 @@ impl SafetyGuard {
             return Err(DomainError::ProtectedPathViolation(path.to_path_buf()));
         }
 
-        let path_str = path.to_string_lossy();
-
-        for prefix in Self::FORBIDDEN_PREFIXES {
-            if path_str.starts_with(prefix) {
-                return Err(DomainError::ProtectedPathViolation(path.to_path_buf()));
-            }
+        // macOS and Windows file systems are case-insensitive, and Windows accepts both
+        // separators plus the `\\?\` prefix that `canonicalize` adds.
+        let norm = path.to_string_lossy().replace('\\', "/").to_lowercase();
+        let norm = norm.strip_prefix("//?/").unwrap_or(&norm);
+        let norm = match norm.as_bytes() {
+            [_, b':', ..] => &norm[2..],
+            _ => norm,
+        };
+        if Self::FORBIDDEN_PREFIXES.iter().any(|p| norm.starts_with(p)) {
+            return Err(DomainError::ProtectedPathViolation(path.to_path_buf()));
         }
 
-        for component in path.components() {
-            let seg = component.as_os_str().to_string_lossy();
-            if Self::SENSITIVE_SEGMENTS.contains(&seg.as_ref()) {
+        for seg in norm.split('/') {
+            if Self::SENSITIVE_SEGMENTS
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(seg))
+            {
                 return Err(DomainError::ProtectedPathViolation(path.to_path_buf()));
             }
         }
@@ -60,5 +68,34 @@ impl SafetyGuard {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_system_paths_on_every_platform_spelling() {
+        for p in [
+            "/System/Library",
+            "/system/library",
+            "/usr/local/bin",
+            "C:\\Windows\\System32",
+            "c:\\windows",
+            "D:\\Program Files (x86)\\App",
+            "C:/ProgramData/x",
+            "\\\\?\\C:\\Windows\\x",
+            "/Users/a/.SSH/id",
+            "C:\\Users\\a\\.ssh\\id",
+        ] {
+            assert!(SafetyGuard::validate_path(Path::new(p)).is_err(), "{p}");
+        }
+        for p in [
+            "/Users/a/web/node_modules",
+            "C:\\Users\\a\\web\\node_modules",
+        ] {
+            assert!(SafetyGuard::validate_path(Path::new(p)).is_ok(), "{p}");
+        }
     }
 }

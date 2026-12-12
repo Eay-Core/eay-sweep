@@ -414,6 +414,11 @@ fn progress(
 
 /// Explains privacy-protected folders and links to the Full Disk Access settings.
 fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str) -> NodeId {
+    if !cfg!(target_os = "macos") {
+        return ui!(arena, t =>
+            AlertBanner("Some folders can't be read", message.to_string(), tone: BadgeTone::Warning)
+        );
+    }
     ui!(arena, t =>
         Column(w_full, gap: t.space.sm, children: [
             AlertBanner(
