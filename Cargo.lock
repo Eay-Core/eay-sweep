@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-application"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "rayon",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "eayui-components",
@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-infrastructure"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "blake3",

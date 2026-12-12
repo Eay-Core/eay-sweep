@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
 ### Added
 
 - **CI:** every pull request and every push to `main` runs format, clippy and tests on macOS, Windows and Linux.
@@ -43,5 +45,6 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Eay-Core/eay-sweep/releases/tag/v0.1.0
