@@ -1,0 +1,152 @@
+name: Release
+
+# Push a tag like v0.2.0 after bumping [workspace.package] version and adding a
+# "## [0.2.0]" section to CHANGELOG.md. Tags with a hyphen (v0.2.0-rc.1) become prereleases.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+    working-directory: eay-sweep
+
+jobs:
+  preflight:
+    name: Tag matches version and changelog
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: eay-sweep
+      - id: v
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+          - name: windows-x64
+            os: windows-latest
+          - name: linux-x64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: eay-sweep-${{ github.ref_name }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: eay-sweep
+      - uses: ./eay-sweep/.github/actions/setup
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/bundle-macos.sh
+          ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
+
+      - name: Package Windows exe
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked -p sweep-desktop
+          7z a "$ASSET.zip" ./target/release/eay-sweep.exe
+
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p sweep-desktop
+          tar -czf "$ASSET.tar.gz" -C target/release eay-sweep
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: eay-sweep/${{ env.ASSET }}.*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: eay-sweep
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > ../notes.md
+          cat >> ../notes.md <<NOTES
+
+          ### Downloads
+
+          | Platform | File |
+          | --- | --- |
+          | macOS (Apple Silicon) | \`eay-sweep-$TAG-macos-arm64.zip\` |
+          | Windows (x64) | \`eay-sweep-$TAG-windows-x64.zip\` |
+          | Linux (x64) | \`eay-sweep-$TAG-linux-x64.tar.gz\` |
+
+          Check a download against \`SHA256SUMS.txt\` with \`shasum -a 256 -c SHA256SUMS.txt --ignore-missing\`.
+
+          The macOS app is ad-hoc signed and not notarized. The first time, open it with right-click > Open, or run \`xattr -dr com.apple.quarantine eay-sweep.app\`. Windows SmartScreen may also warn because the exe is unsigned.
+          NOTES
+          cat ../notes.md
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file ../notes.md "${prerelease[@]}"
+            gh release upload "$TAG" ../dist/* --clobber
+          else
+            gh release create "$TAG" ../dist/* --verify-tag --title "eay-sweep $TAG" \
+              --notes-file ../notes.md "${prerelease[@]}"
+          fi
