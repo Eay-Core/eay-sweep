@@ -1,78 +1,85 @@
-use super::{card, fda_banner, plural, progress, rel};
+use super::kit::{self, ListRow};
+use super::{fda_banner, fmt_count, progress, rel};
 use crate::worker::RootState;
 use crate::*;
-use eayui_components::{Button, ButtonVariant, ControlSize, ui};
+use eayui_components::{Button, ButtonVariant, ControlSize, IconKind, ItemGroup, StatTile, ui};
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::value_objects::byte_size::format_bytes;
 
 const ITEMS: usize = 12;
+const SUBTITLE: &str = "Space comes back only after the Trash is emptied. Use History & Undo to restore what eay-sweep moved here.";
 
 /// Trash size and contents (needs Full Disk Access to read) plus a permanent Empty Trash,
 /// which works without it because Finder does the deleting.
 pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let c = &t.colors;
     let Some(trash) = trash_dir() else {
-        let body = ui!(arena, t => Text("The Trash page is only available on macOS for now.", color: c.text_muted));
-        return card(arena, t, "Trash", body);
+        return kit::empty(
+            arena,
+            t,
+            IconKind::Close,
+            "Not available yet",
+            "The Trash page is only available on macOS for now.",
+            Vec::new(),
+        );
     };
     let state = app.worker.state(&trash);
-    let empty_btn = |arena: &mut UiArena, enabled: bool| {
-        ui!(arena, t =>
-            Button(
-                "Empty Trash…",
-                variant: ButtonVariant::Danger,
-                size: ControlSize::Sm,
-                disabled: !enabled,
-                on_click: ACT_EMPTY_TRASH_OPEN,
-            )
-        )
-    };
-    let body = match &state {
-        RootState::Ready {
-            report, rescanning, ..
-        } if report.unreadable.first() == Some(&trash) => {
-            let btn = empty_btn(arena, rescanning.is_none());
-            let banner = fda_banner(
-                arena,
-                t,
-                "macOS keeps the Trash private, so its size can't be shown yet.",
-            );
-            ui!(arena, t =>
-                Column(w_full, gap: t.space.md, children: [
-                    banner,
-                    Text("You can still empty it: Finder does the deleting, no extra access needed.", size: t.type_scale.small, color: c.text_muted),
-                    btn,
-                ])
-            )
-        }
+    let can_empty = match &state {
         RootState::Ready {
             report, rescanning, ..
         } => {
-            let btn = empty_btn(arena, rescanning.is_none() && report.total_bytes > 0);
+            rescanning.is_none()
+                && (report.total_bytes > 0 || report.unreadable.first() == Some(&trash))
+        }
+        RootState::Idle | RootState::Cancelled | RootState::Failed(_) => true,
+        _ => false,
+    };
+    let empty_btn = ui!(arena, t =>
+        Button("Empty Trash…", variant: ButtonVariant::Danger, size: ControlSize::Sm, disabled: !can_empty, on_click: ACT_EMPTY_TRASH_OPEN)
+    );
+    let body = match &state {
+        RootState::Ready { report, .. } if report.unreadable.first() == Some(&trash) => fda_banner(
+            arena,
+            t,
+            "macOS keeps the Trash private, so its size can't be shown yet. You can still empty it: Finder does the deleting.",
+        ),
+        RootState::Ready { report, .. } if report.total_bytes == 0 => kit::empty(
+            arena,
+            t,
+            IconKind::Check,
+            "The Trash is empty",
+            "Nothing to free up here.",
+            Vec::new(),
+        ),
+        RootState::Ready { report, .. } => {
+            let mut rows = Vec::new();
+            for item in report.children.iter().take(ITEMS) {
+                let is_file = report.largest_files.iter().any(|f| f.path == item.path);
+                let name = rel(report, &item.path);
+                let mut row = ListRow::new(
+                    if is_file {
+                        IconKind::File
+                    } else {
+                        IconKind::Folder
+                    },
+                    &name,
+                    "",
+                );
+                row.trailing = vec![kit::amount(arena, t, format_bytes(item.bytes))];
+                rows.push(row.build(arena, t));
+            }
+            let list = ItemGroup::new(rows).gap(2.0).build(arena, t);
+            let more = report.children.len().saturating_sub(ITEMS);
             ui!(arena, t =>
                 Column(w_full, gap: t.space.md, children: [
-                    Row(w_full, items_center, justify_between, children: [
-                        Column(gap: 2.0, children: [
-                            Text(format_bytes(report.total_bytes), size: t.type_scale.title, weight: Bold),
-                            Text(
-                                format!("{} · {} items", plural(report.file_count, "file"), report.children.len()),
-                                size: t.type_scale.small,
-                                color: c.text_muted,
-                            ),
-                        ]),
-                        btn,
+                    Row(w_full, gap: t.space.md, wrap, children: [
+                        Container(grow: 1.0, basis: 0.0, min_w: 170.0, child: StatTile("In the Trash", format_bytes(report.total_bytes))),
+                        Container(grow: 1.0, basis: 0.0, min_w: 170.0, child: StatTile("Items", fmt_count(report.children.len() as u64))),
+                        Container(grow: 1.0, basis: 0.0, min_w: 170.0, child: StatTile("Files inside", fmt_count(report.file_count))),
                     ]),
-                    for item in report.children.iter().take(ITEMS) {
-                        Row(w_full, justify_between, gap: t.space.md, children: [
-                            Text(rel(report, &item.path), size: t.type_scale.small, no_wrap: true),
-                            Text(format_bytes(item.bytes), size: t.type_scale.small, color: c.text_muted),
-                        ])
+                    list,
+                    if more > 0 {
+                        Text(format!("+{more} smaller items"), size: t.type_scale.caption, color: t.colors.text_muted)
                     }
-                    Text(
-                        "Emptying deletes everything here permanently. To restore a single item, open the Trash in Finder.",
-                        size: t.type_scale.caption,
-                        color: c.text_muted,
-                    ),
                 ])
             )
         }
@@ -82,18 +89,27 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         RootState::Cleaning { started } => {
             progress(arena, t, "Emptying the Trash".into(), 0, *started)
         }
-        RootState::Failed(e) => {
-            ui!(arena, t => Text(format!("Couldn't check the Trash: {e}"), color: c.danger))
-        }
+        RootState::Failed(e) => kit::empty(
+            arena,
+            t,
+            IconKind::AlertTriangle,
+            "Couldn't check the Trash",
+            e,
+            Vec::new(),
+        ),
         RootState::Idle | RootState::Cancelled => {
-            let btn = empty_btn(arena, true);
-            ui!(arena, t =>
-                Row(w_full, gap: t.space.sm, items_center, children: [
-                    Button("Check size", variant: ButtonVariant::Secondary, size: ControlSize::Sm, on_click: ACT_PAGE_BASE + PAGE_TRASH as u64),
-                    btn,
-                ])
+            let check = ui!(arena, t =>
+                Button("Check size", variant: ButtonVariant::Secondary, size: ControlSize::Sm, on_click: ACT_PAGE_BASE + PAGE_TRASH as u64)
+            );
+            kit::empty(
+                arena,
+                t,
+                IconKind::Search,
+                "How big is the Trash?",
+                "Check its size before emptying it.",
+                vec![check],
             )
         }
     };
-    card(arena, t, "Trash", body)
+    kit::panel(arena, t, "Trash", SUBTITLE, Some(empty_btn), body)
 }
