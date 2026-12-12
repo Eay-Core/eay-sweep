@@ -33,6 +33,8 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 
 **History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (`%APPDATA%` on Windows, XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.
 
+**Smart File Filter** (Largest files page) lists files of 10 MB or more, narrowed by size, age (last modified) and type, for example installers untouched for a year. Matches can be moved to the Trash and undone from History.
+
 **Drives** lists every mounted drive with its free space (sidebar and Overview); click one to scan it.
 
 ### Windows installer

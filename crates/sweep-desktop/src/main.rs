@@ -11,13 +11,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sweep_application::ports::ScannedFile;
 use sweep_application::use_cases::clean_junk::TrashItem;
+use sweep_application::use_cases::filter_files::{AgeFilter, FileFilter, SizeFilter};
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
 use sweep_domain::entities::scan_report::ScanReport;
+use sweep_domain::services::file_kind::FileCategory;
 use sweep_domain::services::junk::JunkKind;
 use sweep_infrastructure::drives::{Drive, list_drives};
 use sweep_infrastructure::history_repo::JsonHistoryRepo;
-use worker::{DupState, RootState, Worker};
+use worker::{DupState, FilesState, RootState, Worker};
 
 pub const ACT_SCAN: ActionId = 1;
 pub const ACT_CANCEL_SCAN: ActionId = 2;
@@ -34,6 +37,18 @@ pub const ACT_EMPTY_TRASH_OPEN: ActionId = 12;
 pub const ACT_EMPTY_TRASH_CANCEL: ActionId = 13;
 pub const ACT_EMPTY_TRASH_CONFIRM: ActionId = 14;
 pub const ACT_PAGE_BASE: ActionId = 20;
+/// Plus the index in [`SizeFilter::ALL`].
+pub const ACT_SIZE_BASE: ActionId = 40;
+/// Plus the index in [`AgeFilter::ALL`].
+pub const ACT_AGE_BASE: ActionId = 44;
+/// Plus the index in [`TYPE_CHOICES`].
+pub const ACT_TYPE_BASE: ActionId = 48;
+pub const ACT_FILES_REFRESH: ActionId = 60;
+pub const ACT_FILES_CANCEL: ActionId = 61;
+pub const ACT_FILES_TRASH_OPEN: ActionId = 62;
+pub const ACT_FILES_TRASH_CANCEL: ActionId = 63;
+pub const ACT_FILES_TRASH_CONFIRM: ActionId = 64;
+pub const ACT_FILES_CLEAR: ActionId = 65;
 pub const ACT_DUP_FIND: ActionId = 30;
 pub const ACT_DUP_CANCEL: ActionId = 31;
 pub const ACT_DUP_KEEP_OLDEST: ActionId = 32;
@@ -54,6 +69,19 @@ pub const ACT_UNDO_BASE: ActionId = 1_000;
 pub const ACT_JUNK_BASE: ActionId = 10_000;
 /// Plus the file's index in the flattened duplicate groups.
 pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
+/// Plus the file's index in [`SweepApp::file_matches`].
+pub const ACT_FILE_BASE: ActionId = 3_000_000;
+
+/// Type filters on the Largest files page; `None` is every type.
+pub const TYPE_CHOICES: [Option<FileCategory>; 7] = [
+    None,
+    Some(FileCategory::DiskImages),
+    Some(FileCategory::Archives),
+    Some(FileCategory::Video),
+    Some(FileCategory::Audio),
+    Some(FileCategory::Images),
+    Some(FileCategory::Documents),
+];
 
 /// Smaller files are not worth comparing.
 pub const DUP_MIN_SIZE: u64 = 1024 * 1024;
@@ -84,6 +112,9 @@ pub struct SweepApp {
     expanded: HashSet<JunkKind>,
     dup_selected: HashSet<PathBuf>,
     dup_confirm_open: bool,
+    file_filter: FileFilter,
+    file_selected: HashSet<PathBuf>,
+    files_confirm_open: bool,
     /// Id of the last toast the user closed.
     dismissed_notice: u64,
 }
@@ -119,6 +150,9 @@ impl SweepApp {
             expanded: HashSet::new(),
             dup_selected: HashSet::new(),
             dup_confirm_open: false,
+            file_filter: FileFilter::default(),
+            file_selected: HashSet::new(),
+            files_confirm_open: false,
             dismissed_notice: 0,
         };
         // An explicit folder argument means "scan this now".
@@ -142,11 +176,54 @@ impl SweepApp {
             self.confirm_open = false;
             self.dup_selected.clear();
             self.dup_confirm_open = false;
+            self.file_selected.clear();
+            self.files_confirm_open = false;
         }
         self.root = root;
         if !self.worker.has_result(&self.root) {
             self.worker.scan(self.root.clone());
         }
+        self.ensure_file_list();
+    }
+
+    /// A filter needs the folder's big-file listing: start it once.
+    fn ensure_file_list(&self) {
+        if self.file_filter.is_active()
+            && matches!(self.worker.files_state(&self.root), FilesState::Idle)
+        {
+            self.worker.list_files(self.root.clone());
+        }
+    }
+
+    fn set_filter(&mut self, filter: FileFilter) {
+        self.file_filter = filter;
+        self.file_selected.clear();
+        self.ensure_file_list();
+    }
+
+    /// Files matching the filter, largest first; empty until the listing is ready.
+    pub(crate) fn file_matches(&self) -> Vec<ScannedFile> {
+        let FilesState::Ready(files) = self.worker.files_state(&self.root) else {
+            return Vec::new();
+        };
+        let now = chrono::Utc::now().timestamp();
+        self.file_filter
+            .apply(&files, now)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn selected_files(&self) -> Vec<TrashItem> {
+        self.file_matches()
+            .into_iter()
+            .filter(|f| self.file_selected.contains(&f.path))
+            .map(|f| TrashItem {
+                path: f.path,
+                bytes: f.size,
+                reason: "Large file picked with the file filter".into(),
+            })
+            .collect()
     }
 
     fn with_report<T>(&self, f: impl FnOnce(&ScanReport) -> T) -> Option<T> {
@@ -320,6 +397,46 @@ impl EayApp for SweepApp {
                     self.worker.clean(self.root.clone(), items, "file");
                 }
             }
+            a if (ACT_SIZE_BASE..ACT_AGE_BASE).contains(&a) => {
+                if let Some(&size) = SizeFilter::ALL.get(index(ACT_SIZE_BASE)) {
+                    self.set_filter(FileFilter {
+                        size,
+                        ..self.file_filter
+                    });
+                }
+            }
+            a if (ACT_AGE_BASE..ACT_TYPE_BASE).contains(&a) => {
+                if let Some(&age) = AgeFilter::ALL.get(index(ACT_AGE_BASE)) {
+                    self.set_filter(FileFilter {
+                        age,
+                        ..self.file_filter
+                    });
+                }
+            }
+            a if (ACT_TYPE_BASE..ACT_FILES_REFRESH).contains(&a) => {
+                if let Some(&category) = TYPE_CHOICES.get(index(ACT_TYPE_BASE)) {
+                    self.set_filter(FileFilter {
+                        category,
+                        ..self.file_filter
+                    });
+                }
+            }
+            ACT_FILES_REFRESH => {
+                self.file_selected.clear();
+                self.worker.list_files(self.root.clone());
+            }
+            ACT_FILES_CANCEL => self.worker.cancel_files(&self.root),
+            ACT_FILES_CLEAR => self.file_selected.clear(),
+            ACT_FILES_TRASH_OPEN => self.files_confirm_open = !self.file_selected.is_empty(),
+            ACT_FILES_TRASH_CANCEL => self.files_confirm_open = false,
+            ACT_FILES_TRASH_CONFIRM => {
+                self.files_confirm_open = false;
+                let items = self.selected_files();
+                self.file_selected.clear();
+                if !items.is_empty() {
+                    self.worker.clean(self.root.clone(), items, "file");
+                }
+            }
             ACT_SELECT_ALL => {
                 let all = self.with_report(|r| r.junk.iter().map(|j| j.path.clone()).collect());
                 self.selected = all.unwrap_or_default();
@@ -389,6 +506,13 @@ impl EayApp for SweepApp {
                     && !self.expanded.remove(&kind)
                 {
                     self.expanded.insert(kind);
+                }
+            }
+            a if a >= ACT_FILE_BASE => {
+                if let Some(f) = self.file_matches().get(index(ACT_FILE_BASE))
+                    && !self.file_selected.remove(&f.path)
+                {
+                    self.file_selected.insert(f.path.clone());
                 }
             }
             a if a >= ACT_DUP_FILE_BASE => self.toggle_dup_file(index(ACT_DUP_FILE_BASE)),

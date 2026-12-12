@@ -40,7 +40,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         (PAGE_ORGANIZE, _) => coming_soon(arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
-        (PAGE_FILES, Some(r)) => files::view(r, arena, t),
+        (PAGE_FILES, Some(r)) => files::view(app, r, arena, t),
         (_, Some(r)) => overview::view(r, arena, t),
         (_, None) => status_view(app, &state, arena, t),
     };
@@ -64,6 +64,14 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         let n = app.selected_dups();
         format!(
             "{}, {}. One copy of each file stays. They stay in the Trash until you empty it.",
+            plural(n.len() as u64, "file"),
+            format_bytes(n.iter().map(|i| i.bytes).sum())
+        )
+    });
+    let files_confirm = app.files_confirm_open.then(|| {
+        let n = app.selected_files();
+        format!(
+            "{}, {}. They stay in the Trash until you empty it, and History & Undo can put them back.",
             plural(n.len() as u64, "file"),
             format_bytes(n.iter().map(|i| i.bytes).sum())
         )
@@ -100,6 +108,15 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                     ACT_EMPTY_TRASH_CANCEL,
                     ACT_EMPTY_TRASH_CONFIRM,
                     labels: ("Cancel", "Empty Trash"),
+                )
+            }
+            if let Some(desc) = files_confirm {
+                AlertDialog(
+                    "Move selected files to Trash?",
+                    desc,
+                    ACT_FILES_TRASH_CANCEL,
+                    ACT_FILES_TRASH_CONFIRM,
+                    labels: ("Cancel", "Move to Trash"),
                 )
             }
             if let Some(desc) = dup_confirm {

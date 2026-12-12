@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Drives:** every mounted drive or partition is listed in the sidebar and at the top of the Overview, with used and free space. Click one to scan it. This covers `C:`, `D:` and the rest on Windows, the startup disk and `/Volumes/*` on macOS, and `/`, `/home` and media/mnt mounts on Linux.
+- **Smart File Filter:** the Largest files page can filter files of 10 MB or more by size (≥ 100 MB, ≥ 1 GB), by age (not modified for 6+ months or 1+ year) and by type (installers & disk images, archives, video, audio, images, documents). Pick matches and move them to the Trash, with Undo in History. Use it to find, for example, installers in Downloads that nobody has opened for a year.
 - **Windows installer:** the release now includes `windows-x64-setup.exe`. It installs per user without an admin prompt, adds a Start Menu shortcut (desktop shortcut optional) and registers an uninstaller under Apps & features. The portable zip is still published.
 
 ### Changed
