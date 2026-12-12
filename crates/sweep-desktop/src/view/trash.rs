@@ -17,8 +17,8 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             arena,
             t,
             IconKind::Close,
-            "Not available yet",
-            "The Trash page is only available on macOS for now.",
+            "Trash folder not found",
+            "eay-sweep couldn't work out where this system keeps its Trash.",
             Vec::new(),
         );
     };

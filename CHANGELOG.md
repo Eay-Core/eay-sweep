@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to eay-sweep are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-12
+
+First release: MVP Phase 1, a desktop storage manager built on eayui.
+
+### Added
+
+- **Overview:** shows where the space in a folder goes, with file types and languages. Click a folder to open it, and use the breadcrumb to go back up.
+- **Largest files:** lists the biggest individual files in the selected folder.
+- **Junk:** finds 25 kinds of rebuildable clutter (for example `node_modules`, `target`, Python venvs, framework build caches, and npm/pip/Go/Gradle/Cargo caches), grouped by kind and ready to select.
+- **Duplicates:** finds identical files by BLAKE3 hash. Smart Select keeps the newest or oldest copy in each group.
+- **Trash:** shows the size and contents of the Trash, with a confirmed, permanent Empty Trash.
+- **History & Undo:** every cleanup is recorded and can be restored in one click.
+- **Locations:** quick access to Home, Downloads, Documents and Developer, or pick any other folder.
+- **Background scans:** each folder is scanned in the background and cached, so switching pages or folders never blocks.
+- **Windows support:** Recycle Bin for cleaning, Undo and Empty Trash, history in `%APPDATA%`, and home folder from `USERPROFILE`.
+- **macOS app bundle:** `scripts/bundle-macos.sh` builds `eay-sweep.app`. You can grant it Full Disk Access, and the app guides you to that setting when a folder can't be read.
+
+### Safety
+
+- eay-sweep only reads until you confirm. Cleaning moves items to the OS Trash and never deletes them directly.
+- System folders (`/System`, `/usr`, `C:\Windows`, `Program Files`, `ProgramData`, and others) and credential folders (`.ssh`, `.gnupg`, `.aws`, `.kube`, Keychains) are refused. The check ignores letter case and handles both path separators and any drive letter.
+- Undo never overwrites a file that already exists at the original path.
+
+### Known limitations
+
+- Windows support compiles but has not been tested on a real machine yet. The Trash page only reads the system drive's Recycle Bin.
+- Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
+- There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
+
+[0.1.0]: https://github.com/Eay-Core/eay-sweep/releases/tag/v0.1.0

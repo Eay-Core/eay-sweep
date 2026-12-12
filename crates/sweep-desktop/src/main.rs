@@ -80,7 +80,7 @@ pub struct SweepApp {
 
 impl SweepApp {
     fn new() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = home_dir();
         let arg = std::env::args_os()
             .nth(1)
             .and_then(|a| std::fs::canonicalize(a).ok());
@@ -393,23 +393,43 @@ impl EayApp for SweepApp {
     }
 }
 
-/// `~/Library/Application Support/eay-sweep/history.json` on macOS, the XDG data dir elsewhere.
+/// The user's home folder: `HOME` on macOS/Linux, `USERPROFILE` on Windows.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// `~/Library/Application Support/eay-sweep/history.json` on macOS, `%APPDATA%` on Windows,
+/// the XDG data dir elsewhere.
 fn history_file() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
     let dir = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
+        home_dir()?.join("Library/Application Support")
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
     } else {
-        std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from)
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(home_dir()?.join(".local/share")))?
     };
     Some(dir.join("eay-sweep/history.json"))
 }
 
-/// The user's Trash folder (macOS only).
+/// The folder scanned to show the Trash size.
 pub fn trash_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".Trash"))
+        Some(home_dir()?.join(".Trash"))
+    } else if cfg!(windows) {
+        // shortcut: system drive only, and it lists the per-user SID folders (others'
+        // are unreadable and skipped); list via trash::os_limited if that reads badly.
+        let mut bin = std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into());
+        bin.push("\\$Recycle.Bin");
+        Some(bin.into())
     } else {
-        None
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(home_dir()?.join(".local/share")))?;
+        Some(data.join("Trash/files"))
     }
 }
 
