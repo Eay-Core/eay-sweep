@@ -33,10 +33,15 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 
 **History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (`%APPDATA%` on Windows, XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.
 
+**Drives** lists every mounted drive with its free space (sidebar and Overview); click one to scan it.
+
+### Windows installer
+[packaging/windows/eay-sweep.iss](packaging/windows/eay-sweep.iss) is an Inno Setup script. The release workflow builds it into `eay-sweep-vX.Y.Z-windows-x64-setup.exe`. To build it locally on Windows: `cargo build --release -p sweep-desktop`, then `iscc packaging\windows\eay-sweep.iss`.
+
 ## Releasing
 1. Bump `version` under `[workspace.package]` in `Cargo.toml`, then run `cargo check` to update `Cargo.lock`.
 2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` and update the links at the bottom.
 3. Merge to `main`, then tag it: `git tag vx.y.z && git push origin vx.y.z`.
 
-The [Release workflow](.github/workflows/release.yml) checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs CI, then builds macOS (arm64), Windows (x64) and Linux (x64) packages. It publishes them as a GitHub Release with the changelog section as release notes and a `SHA256SUMS.txt` file. Tags with a hyphen (`v0.2.0-rc.1`) become prereleases. CI builds against the `eayui` tag pinned in [.github/actions/setup/action.yml](.github/actions/setup/action.yml); bump it together with `Cargo.lock`.
-
+The [Release workflow](.github/workflows/release.yml) checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs CI, then builds macOS (arm64), Windows (x64 installer and portable zip) and Linux (x64) packages. It publishes them as a GitHub Release with the changelog section as release notes and a `SHA256SUMS.txt` file. Tags with a hyphen (`v0.2.0-rc.1`) become prereleases. CI builds against the `eayui` tag pinned in [.github/actions/setup/action.yml](.github/actions/setup/action.yml); bump it together with `Cargo.lock`.
+To test packaging without publishing, run the Release workflow by hand on a branch (Actions > Release > Run workflow). The packages appear as workflow artifacts.

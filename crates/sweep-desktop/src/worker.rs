@@ -251,7 +251,7 @@ impl Worker {
 }
 
 impl Worker {
-    /// Permanently empties the Trash via Finder, then rescans `trash` (when readable) and
+    /// Permanently empties the Trash (Finder on macOS, the OS API elsewhere), then rescans `trash` (when readable) and
     /// drops cached reports of folders that contain it.
     pub fn empty_trash(&self, trash: PathBuf) {
         {
@@ -259,7 +259,9 @@ impl Worker {
             if s.jobs.contains_key(&trash) {
                 return;
             }
-            s.results.retain(|k, _| !trash.starts_with(k));
+            // Windows' Recycle Bin spans every drive, so every cached report may be stale.
+            s.results
+                .retain(|k, _| !cfg!(windows) && !trash.starts_with(k));
             s.jobs.insert(
                 trash.clone(),
                 Job::Cleaning {
@@ -295,6 +297,11 @@ impl Worker {
 }
 
 async fn analyze(root: &Path, scanner: &JwalkScanner) -> Result<ScanReport, String> {
+    #[cfg(windows)]
+    if root == Path::new(crate::RECYCLE_BIN) {
+        return sweep_infrastructure::trash_executor::recycle_bin_report(root)
+            .map_err(|e| e.to_string());
+    }
     AnalyzeDiskUseCase::new(Arc::new(scanner.clone()))
         .analyze(root)
         .await

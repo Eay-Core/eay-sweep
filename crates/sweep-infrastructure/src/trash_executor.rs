@@ -148,6 +148,54 @@ pub fn empty_trash() -> Result<(), AppError> {
         .map_err(|e| AppError::Io(e.to_string()))
 }
 
+/// The Recycle Bin of every drive as a report: one child per deleted item, named by its
+/// original path and sized by walking it. Windows keeps a `$Recycle.Bin` per drive and
+/// per user, so scanning a folder would show SID folders and `$R…` names instead.
+#[cfg(windows)]
+pub fn recycle_bin_report(
+    root: &Path,
+) -> Result<sweep_domain::entities::scan_report::ScanReport, AppError> {
+    use sweep_domain::entities::scan_report::{ScanReport, SizedPath};
+    let items = trash::os_limited::list().map_err(|e| AppError::Io(e.to_string()))?;
+    let mut report = ScanReport {
+        root: root.to_path_buf(),
+        ..Default::default()
+    };
+    for item in items {
+        let in_bin = PathBuf::from(&item.id);
+        let is_file = in_bin.is_file();
+        let (bytes, files) = if is_file {
+            (in_bin.metadata().map_or(0, |m| m.len()), 1)
+        } else {
+            jwalk::WalkDir::new(&in_bin)
+                .skip_hidden(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_file())
+                .fold((0, 0), |(b, n), e| {
+                    (b + e.metadata().map_or(0, |m| m.len()), n + 1)
+                })
+        };
+        report.total_bytes += bytes;
+        report.file_count += files;
+        let sized = SizedPath {
+            path: item.original_path(),
+            bytes,
+        };
+        if is_file {
+            report.largest_files.push(sized.clone());
+        } else {
+            report.dir_count += 1;
+        }
+        report.children.push(sized);
+    }
+    report.children.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    report
+        .largest_files
+        .sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

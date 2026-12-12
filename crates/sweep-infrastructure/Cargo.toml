@@ -13,6 +13,7 @@ trash = "5.4.0"
 rayon = "1.12.0"
 blake3 = "1"
 serde_json.workspace = true
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk"] }
 
 [dev-dependencies]
 uuid.workspace = true
