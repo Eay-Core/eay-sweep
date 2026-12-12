@@ -1,14 +1,8 @@
 name: Setup
-description: Check out eayui next to eay-sweep, install Rust and restore the build cache.
+description: Install Rust and restore the build cache.
 runs:
   using: composite
   steps:
-    # sweep-desktop uses eayui through ../eayui path deps. Bump the ref and Cargo.lock together.
-    - uses: actions/checkout@v4
-      with:
-        repository: Eay-Core/eayui
-        ref: v0.13.0
-        path: eayui
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy, rustfmt

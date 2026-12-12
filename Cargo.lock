@@ -501,7 +501,9 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "eayui-components"
-version = "0.13.0"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d281454b92a29eebb2489afe17f8242b1e966453c2f70a54ef71ca71badfb225"
 dependencies = [
  "eayui-core",
  "eayui-macros",
@@ -509,7 +511,9 @@ dependencies = [
 
 [[package]]
 name = "eayui-core"
-version = "0.13.0"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c4146e36a9dad8bce996d8a7110ed6d5593a2ad94d4c02dd028e5696bd9bf58"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -525,7 +529,9 @@ dependencies = [
 
 [[package]]
 name = "eayui-macros"
-version = "0.13.0"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d2edd1b6d0ffe5b31ea6e59a3edcfe7003ee7cdd18694b9c6ce651a784dbfec"
 dependencies = [
  "proc-macro2",
  "quote",

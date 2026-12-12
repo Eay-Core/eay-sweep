@@ -8,7 +8,7 @@ Desktop storage manager, junk/cache cleaner, file deduplicator, and AI-powered f
 - [AI Agent Tools & ActionPlan Schema](docs/AGENT_TOOLS.md)
 
 ## Quick Start
-The desktop UI uses [`eayui`](https://github.com/Eay-Core/eayui) via local path deps, so clone it next to this repo (`../eayui`).
+The desktop UI uses [`eayui`](https://github.com/Eay-Core/eayui) from crates.io.
 
 ```bash
 cargo test --workspace
@@ -45,5 +45,5 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` and update the links at the bottom.
 3. Merge to `main`, then tag it: `git tag vx.y.z && git push origin vx.y.z`.
 
-The [Release workflow](.github/workflows/release.yml) checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs CI, then builds macOS (arm64), Windows (x64 installer and portable zip) and Linux (x64) packages. It publishes them as a GitHub Release with the changelog section as release notes and a `SHA256SUMS.txt` file. Tags with a hyphen (`v0.2.0-rc.1`) become prereleases. CI builds against the `eayui` tag pinned in [.github/actions/setup/action.yml](.github/actions/setup/action.yml); bump it together with `Cargo.lock`.
+The [Release workflow](.github/workflows/release.yml) checks that the tag, `Cargo.toml` and `CHANGELOG.md` agree, runs CI, then builds macOS (arm64), Windows (x64 installer and portable zip) and Linux (x64) packages. It publishes them as a GitHub Release with the changelog section as release notes and a `SHA256SUMS.txt` file. Tags with a hyphen (`v0.2.0-rc.1`) become prereleases.
 To test packaging without publishing, run the Release workflow by hand on a branch (Actions > Release > Run workflow). The packages appear as workflow artifacts.
