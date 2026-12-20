@@ -3,7 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use sweep_domain::entities::action_plan::ActionPlan;
-use sweep_domain::entities::history::{CleanupRecord, TrashedItem};
+use sweep_domain::entities::history::{CleanupRecord, HistoryItemKind, TrashedItem};
 use sweep_domain::services::safety_guard::SafetyGuard;
 
 pub struct AgentTaskUseCase {
@@ -65,6 +65,7 @@ impl AgentTaskUseCase {
                 in_trash,
                 bytes: 0,
                 restored: false,
+                kind: HistoryItemKind::Trash,
             });
         }
 

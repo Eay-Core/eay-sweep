@@ -2,7 +2,7 @@ use crate::ports::{AppError, FileOperationPort};
 use std::path::PathBuf;
 use std::sync::Arc;
 use sweep_domain::entities::action_plan::{ActionOperation, ActionPlan, ActionStep, RiskLevel};
-use sweep_domain::entities::history::TrashedItem;
+use sweep_domain::entities::history::{HistoryItemKind, TrashedItem};
 use sweep_domain::entities::scan_report::JunkCandidate;
 use sweep_domain::services::safety_guard::SafetyGuard;
 use uuid::Uuid;
@@ -58,6 +58,7 @@ impl CleanJunkUseCase {
                         in_trash,
                         bytes: candidate.bytes,
                         restored: false,
+                        kind: HistoryItemKind::Trash,
                     });
                     outcome.reclaimed_bytes += candidate.bytes;
                 }

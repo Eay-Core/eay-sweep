@@ -32,7 +32,12 @@ OutputBaseFilename={#OutputName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=force
+RestartApplications=yes
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany=EAY Corp
+VersionInfoProductName=eay-sweep
+VersionInfoDescription=eay-sweep Desktop Storage Manager
 SetupIconFile=..\..\assets\eay-sweep.ico
 UninstallDisplayIcon={app}\eay-sweep.ico
 UninstallDisplayName=eay-sweep
@@ -50,3 +55,5 @@ Name: "{autodesktop}\eay-sweep"; Filename: "{app}\eay-sweep.exe"; IconFilename: 
 
 [Run]
 Filename: "{app}\eay-sweep.exe"; Description: "{cm:LaunchProgram,eay-sweep}"; Flags: nowait postinstall skipifsilent
+; Relaunch automatically after an in-app silent upgrade (/SILENT).
+Filename: "{app}\eay-sweep.exe"; Parameters: ""; Flags: nowait postinstall; Check: WizardSilent

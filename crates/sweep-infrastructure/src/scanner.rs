@@ -90,6 +90,14 @@ impl FileScannerPort for JwalkScanner {
     }
 }
 
+/// Virtual/system mount trees that stall or double-count real data when scanning `/`.
+fn is_virtual_mount(path: &Path) -> bool {
+    matches!(
+        path.to_str(),
+        Some("/dev" | "/proc" | "/sys" | "/System/Volumes" | "/Volumes")
+    )
+}
+
 /// Files of at least `min` bytes under `dir`, subdirectories in parallel. `.git` and
 /// dependency/build folders recognizable by name are skipped: their copies are expected.
 fn list(dir: &Path, min: u64, ctx: &Ctx) -> Vec<ScannedFile> {
@@ -108,7 +116,8 @@ fn list(dir: &Path, min: u64, ctx: &Ctx) -> Vec<ScannedFile> {
         };
         let path = entry.path();
         if kind.is_dir() {
-            let skip = entry.file_name() == ".git"
+            let skip = is_virtual_mount(&path)
+                || entry.file_name() == ".git"
                 || classify_dir(&path, Markers::default(), Markers::default()).is_some();
             if !skip {
                 subdirs.push(path);
@@ -213,7 +222,10 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
             continue;
         };
         if kind.is_dir() {
-            subdirs.push(entry.path());
+            let path = entry.path();
+            if !is_virtual_mount(&path) {
+                subdirs.push(path);
+            }
             continue;
         }
         // DirEntry::metadata does not follow symlinks, so a link counts as itself.

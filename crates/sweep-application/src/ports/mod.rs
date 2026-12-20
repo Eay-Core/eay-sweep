@@ -56,6 +56,14 @@ pub trait FileOperationPort: Send + Sync {
 
     /// Moves `in_trash` back to `original`. Never overwrites an existing `original`.
     async fn restore(&self, in_trash: &Path, original: &Path) -> Result<(), AppError>;
+
+    /// Moves a relocated file/folder at `current_path` back to `original`.
+    /// Never overwrites an existing `original`.
+    async fn restore_moved(&self, _current_path: &Path, _original: &Path) -> Result<(), AppError> {
+        Err(AppError::Io(
+            "Move undo is not supported by this executor".into(),
+        ))
+    }
 }
 
 #[async_trait]

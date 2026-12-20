@@ -121,7 +121,7 @@ impl<'a> ListRow<'a> {
             item = item.actions(ItemActions::new(self.trailing).build(arena));
         }
         if let Some(a) = self.on_click {
-            item = item.on_click(a);
+            item = item.on_click(crate::msg(a));
         }
         item.build(arena, t)
     }

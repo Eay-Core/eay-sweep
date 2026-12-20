@@ -1,3 +1,4 @@
+use super::icons;
 use super::kit;
 use super::{SIDEBAR_W, fmt_count, plural, progress, root_label};
 use crate::worker::DupState;
@@ -64,18 +65,21 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             } else {
                 0.0
             };
-            let body = ui!(arena, t =>
+            let header = ui!(arena, t =>
+                Row(w_full, justify_between, items_center, children: [
+                    Text(format!("Finding duplicates · {step}"), size: t.type_scale.small, weight: SemiBold),
+                    Button("Cancel", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_DUP_CANCEL)),
+                ])
+            );
+            ui!(arena, t =>
                 Column(w_full, gap: t.space.md, children: [
+                    header,
                     if stage != STAGE_LIST {
                         ProgressBar(bar_w, ratio)
                     }
                     p,
                 ])
-            );
-            let cancel = ui!(arena, t =>
-                Button("Cancel", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_DUP_CANCEL)
-            );
-            kit::panel(arena, t, "Finding duplicates", step, Some(cancel), body)
+            )
         }
         DupState::Ready(report) => results(app, &report, arena, t),
         state => {
@@ -85,7 +89,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 _ => ("Find duplicate files", intro),
             };
             let find = ui!(arena, t =>
-                Button("Find duplicates", variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: ACT_DUP_FIND)
+                Button("Find duplicates", variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: msg(ACT_DUP_FIND))
             );
             kit::empty(arena, t, IconKind::Copy, title, &desc, vec![find])
         }
@@ -96,7 +100,7 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
     let c = &t.colors;
     if r.groups.is_empty() {
         let again = ui!(arena, t =>
-            Button("Search again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_DUP_FIND)
+            Button("Search again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_DUP_FIND))
         );
         return kit::empty(
             arena,
@@ -132,16 +136,16 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
 
     let actions = ui!(arena, t =>
         Row(gap: t.space.xs, items_center, children: [
-            Button("Keep oldest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: ACT_DUP_KEEP_OLDEST),
-            Button("Keep newest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: ACT_DUP_KEEP_NEWEST),
-            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: ACT_DUP_CLEAR),
-            Button("Search again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_DUP_FIND),
+            Button("Keep oldest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_DUP_KEEP_OLDEST)),
+            Button("Keep newest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_DUP_KEEP_NEWEST)),
+            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: msg(ACT_DUP_CLEAR)),
+            Button("Search again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_DUP_FIND)),
             Button(
                 if n_sel == 0 { "Move to Trash".to_string() } else { format!("Move {n_sel} to Trash · {}", format_bytes(sel_bytes)) },
                 variant: ButtonVariant::Danger,
                 size: ControlSize::Sm,
                 disabled: n_sel == 0 || busy,
-                on_click: ACT_DUP_TRASH_OPEN,
+                on_click: msg(ACT_DUP_TRASH_OPEN),
             ),
         ])
     );
@@ -158,9 +162,15 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
                 match lines[i] {
                     Line::Head(g) => {
                         let g = &r.groups[g];
+                        let (icon, tint) = g
+                            .files
+                            .first()
+                            .map(|f| icons::file_icon(&f.path))
+                            .unwrap_or((IconKind::Copy, None));
+                        let icon_color = tint.unwrap_or(c.text_muted);
                         ui!(a, t =>
                             Row(h: ROW_H, w_full, items_center, gap: t.space.sm, px: t.space.sm, children: [
-                                Icon(IconKind::Copy, size: 14.0, color: c.text_muted),
+                                Icon(icon, size: 16.0, color: icon_color),
                                 Container(grow: 1.0, min_w: 0.0, child: Text(
                                     format!("{} × {} copies", format_bytes(g.size), g.files.len()),
                                     size: t.type_scale.small,
@@ -182,7 +192,7 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
                                 description: modified(file.modified_unix, !checked && kept == 1),
                                 disabled: !checked && kept == 1,
                                 anim_id: 2_000_000 + flat as u64,
-                                on_click: ACT_DUP_FILE_BASE + flat as u64,
+                                on_click: msg(ACT_DUP_FILE_BASE + flat as u64),
                             ))
                         )
                     }

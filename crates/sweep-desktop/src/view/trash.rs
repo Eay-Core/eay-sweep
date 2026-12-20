@@ -34,7 +34,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         _ => false,
     };
     let empty_btn = ui!(arena, t =>
-        Button("Empty Trash…", variant: ButtonVariant::Danger, size: ControlSize::Sm, disabled: !can_empty, on_click: ACT_EMPTY_TRASH_OPEN)
+        Button("Empty Trash…", variant: ButtonVariant::Danger, size: ControlSize::Sm, disabled: !can_empty, on_click: msg(ACT_EMPTY_TRASH_OPEN))
     );
     let body = match &state {
         RootState::Ready { report, .. } if report.unreadable.first() == Some(&trash) => fda_banner(
@@ -99,7 +99,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         ),
         RootState::Idle | RootState::Cancelled => {
             let check = ui!(arena, t =>
-                Button("Check size", variant: ButtonVariant::Secondary, size: ControlSize::Sm, on_click: ACT_PAGE_BASE + PAGE_TRASH as u64)
+                Button("Check size", variant: ButtonVariant::Secondary, size: ControlSize::Sm, on_click: msg(ACT_PAGE_BASE + PAGE_TRASH as u64))
             );
             kit::empty(
                 arena,

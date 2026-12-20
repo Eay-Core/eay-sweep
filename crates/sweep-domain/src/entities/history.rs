@@ -2,15 +2,26 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-/// One item a cleanup moved to the Trash.
+/// How a recorded cleanup entry was changed on disk.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryItemKind {
+    #[default]
+    Trash,
+    Move,
+}
+
+/// One item a cleanup moved to the Trash or relocated via an ActionPlan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrashedItem {
     pub original: PathBuf,
-    /// Where the item landed in the Trash, when the OS reported it. Needed for Undo.
+    /// Where the item landed (Trash path for `Trash`, destination path for `Move`). Needed for Undo.
     pub in_trash: Option<PathBuf>,
     pub bytes: u64,
     #[serde(default)]
     pub restored: bool,
+    #[serde(default)]
+    pub kind: HistoryItemKind,
 }
 
 /// One executed cleanup, newest last in the history file.
@@ -20,7 +31,7 @@ pub struct CleanupRecord {
     pub at_unix: i64,
     /// Folder the cleanup ran in.
     pub root: PathBuf,
-    /// What was trashed, e.g. "folder" or "file".
+    /// What was trashed or moved, e.g. "folder", "file", or "step".
     pub noun: String,
     pub items: Vec<TrashedItem>,
 }
@@ -40,7 +51,7 @@ impl CleanupRecord {
         self.items.iter().map(|i| i.bytes).sum()
     }
 
-    /// Items Undo can still try: not restored yet and with a known Trash location.
+    /// Items Undo can still try: not restored yet and with a known location.
     pub fn restorable(&self) -> usize {
         self.items
             .iter()
@@ -50,5 +61,10 @@ impl CleanupRecord {
 
     pub fn fully_restored(&self) -> bool {
         self.items.iter().all(|i| i.restored)
+    }
+
+    /// True if any item in this record is a move/rename rather than a trash.
+    pub fn has_moves(&self) -> bool {
+        self.items.iter().any(|i| i.kind == HistoryItemKind::Move)
     }
 }

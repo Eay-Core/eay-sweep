@@ -1,5 +1,14 @@
+pub mod action_plan;
+pub mod apps;
+pub mod clutter;
+pub mod dev_deep;
 pub mod drives;
+pub mod git_repos;
 pub mod hasher;
 pub mod history_repo;
+pub mod indexer;
+pub mod rules_repo;
 pub mod scanner;
+pub mod system;
 pub mod trash_executor;
+pub mod updater;

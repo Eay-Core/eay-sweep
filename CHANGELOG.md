@@ -5,15 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 
+- **Global File Search (`Cmd+K`):** searches indexed files and folders alongside pages and commands, with filter syntax (`ext:dmg`, `*.pdf`, `>100mb`, `<5kb`, `is:dir`, `is:file`), keyboard navigation, and inline **Reveal** / **Copy path** quick actions.
+- **Storage Explorer:** new Explorer page with breadcrumb drill-down, live search, size/name/modified sorting, recursive size bars, keyboard navigation (`↑↓` / `Enter`), and a right-side Inspector with Open, Reveal, Copy path, Scan from here, and Move to Trash actions.
+- **In-app Auto-Updater:** checks GitHub Releases on startup (and manually from the sidebar footer), downloads the platform installer/archive with SHA-256 checksum verification (`SHA256SUMS.txt`), and launches the upgrade automatically on Windows, macOS, and Linux.
 - **Drives:** every mounted drive or partition is listed in the sidebar and at the top of the Overview, with used and free space. Click one to scan it. This covers `C:`, `D:` and the rest on Windows, the startup disk and `/Volumes/*` on macOS, and `/`, `/home` and media/mnt mounts on Linux.
-- **Smart File Filter:** the Largest files page can filter files of 10 MB or more by size (≥ 100 MB, ≥ 1 GB), by age (not modified for 6+ months or 1+ year) and by type (installers & disk images, archives, video, audio, images, documents). Pick matches and move them to the Trash, with Undo in History. Use it to find, for example, installers in Downloads that nobody has opened for a year.
-- **Windows installer:** the release now includes `windows-x64-setup.exe`. It installs per user without an admin prompt, adds a Start Menu shortcut (desktop shortcut optional) and registers an uninstaller under Apps & features. The portable zip is still published.
+- **Smart File Filter:** the Largest files page can filter files by text query (searching all sizes once indexed) as well as size (≥ 100 MB, ≥ 1 GB), age (not modified for 6+ months or 1+ year), and type.
+- **Windows installer:** the release now includes `windows-x64-setup.exe` with silent in-app upgrade support (`/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`), version metadata, Start Menu shortcut, and per-user install without an admin prompt.
+- **Expanded workspace tools:** Git repos cleaner, Dev & AI caches, Clutter sweep, Uninstaller, Processes & Ports monitor, AI Organize (`ActionPlan`), Rules & MCP (`eay-sweep-mcp`), and interactive GPU Storage Map.
 
 ### Changed
 
-- **Windows Trash page:** now reads the Recycle Bin of every drive through the Windows API and lists each item by its original path, instead of scanning `C:\$Recycle.Bin`. Emptying the Trash refreshes every cached folder report.
+- Upgraded `eayui` from `0.13.1` to `0.21.0` from crates.io with typed `Message`/`Action` events.
+- App icon & macOS Dock icon now use the clean mark-only EAY hexagon (`eay-sweep-mark-256.png` / updated `eay-sweep.icns`), including when run directly via `cargo run`.
+- Persistent in-memory `FileIndex` snapshot (`file_index.json`) loads on startup for instant search.
+- **Windows Trash page:** now reads the Recycle Bin of every drive through the Windows API and lists each item by its original path.
+
+### Fixed
+
+- Avoided spawning duplicate overlapping disk indexers during scans, skipped virtual/system mounts (`/dev`, `/proc`, `/sys`, `/System/Volumes`, `/Volumes`) in both scanner and indexer, and added a **Cancel all** button in the sidebar when multiple jobs are running.
 
 ## [0.1.1] - 2026-12-12
 
@@ -55,6 +68,7 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Eay-Core/eay-sweep/releases/tag/v0.1.0

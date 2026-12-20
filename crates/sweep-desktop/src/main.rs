@@ -6,7 +6,9 @@ mod view;
 mod worker;
 
 use eayui_core::app::{EayApp, run_app};
-use eayui_core::{ActionId, EayTheme, NodeId, UiArena};
+use eayui_core::{ActionId, ColorRole, EayTheme, NodeId, Rgba, UiArena};
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/eay-sweep-mark-256.png");
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,13 +16,36 @@ use std::time::{Duration, Instant};
 use sweep_application::ports::ScannedFile;
 use sweep_application::use_cases::clean_junk::TrashItem;
 use sweep_application::use_cases::filter_files::{AgeFilter, FileFilter, SizeFilter};
+use sweep_domain::entities::clutter::ClutterKind;
+use sweep_domain::entities::dev_deep::DeepCategory;
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
+use sweep_domain::entities::file_index::{ExplorerSort, IndexEntry, SearchQuery};
+use sweep_domain::entities::repo::RepoAgeFilter;
+use sweep_domain::entities::rules::{AutomationRule, RuleAction};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::file_kind::FileCategory;
 use sweep_domain::services::junk::JunkKind;
+use sweep_infrastructure::clutter::reveal_in_file_manager;
 use sweep_infrastructure::drives::{Drive, list_drives};
 use sweep_infrastructure::history_repo::JsonHistoryRepo;
-use worker::{DupState, FilesState, RootState, Worker};
+use uuid::Uuid;
+use winit::keyboard::{ModifiersState, NamedKey};
+use worker::{
+    AppsState, ClutterState, DeepState, DupState, FilesState, IndexState, PlanState, ReposState,
+    RootState, SystemState, Worker,
+};
+
+/// Typed message wrapper for `eayui 0.21.0` so existing numeric `ACT_*` IDs
+/// stay compact and collide-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SweepMsg(pub u64);
+impl eayui_core::Message for SweepMsg {}
+
+/// Convert a numeric action ID into a typed `SweepMsg`.
+#[inline]
+pub const fn msg(id: u64) -> SweepMsg {
+    SweepMsg(id)
+}
 
 pub const ACT_SCAN: ActionId = 1;
 pub const ACT_CANCEL_SCAN: ActionId = 2;
@@ -36,7 +61,171 @@ pub const ACT_OPEN_FDA: ActionId = 11;
 pub const ACT_EMPTY_TRASH_OPEN: ActionId = 12;
 pub const ACT_EMPTY_TRASH_CANCEL: ActionId = 13;
 pub const ACT_EMPTY_TRASH_CONFIRM: ActionId = 14;
-pub const ACT_PAGE_BASE: ActionId = 20;
+pub const ACT_PAGE_BASE: ActionId = 700;
+pub const ACT_REPOS_SCAN: ActionId = 720;
+pub const ACT_REPO_SELECT_DORMANT: ActionId = 721;
+pub const ACT_REPO_TRASH_OPEN: ActionId = 722;
+pub const ACT_REPO_TRASH_CANCEL: ActionId = 723;
+pub const ACT_REPO_TRASH_CONFIRM: ActionId = 724;
+pub const ACT_APPS_SCAN: ActionId = 725;
+pub const ACT_APP_REMOVE_CANCEL: ActionId = 726;
+pub const ACT_APP_REMOVE_CONFIRM: ActionId = 727;
+pub const ACT_PLAN_LOCAL: ActionId = 728;
+pub const ACT_PLAN_AI: ActionId = 729;
+pub const ACT_PLAN_CLEAR: ActionId = 730;
+pub const ACT_PLAN_APPLY: ActionId = 731;
+pub const ACT_RULES_PREVIEW: ActionId = 732;
+pub const ACT_REPO_FILTER_BASE: ActionId = 740;
+pub const ACT_RULE_TOGGLE_BASE: ActionId = 750;
+pub const ACT_PALETTE_OPEN: ActionId = 800;
+pub const ACT_PALETTE_CLOSE: ActionId = 801;
+pub const ACT_THEME_TOGGLE: ActionId = 802;
+pub const ACT_CHART_MODE_BASE: ActionId = 810;
+pub const ACT_AI_HEALTH_CHECK: ActionId = 820;
+pub const ACT_AI_PRESET_BASE: ActionId = 825;
+pub const ACT_SYS_REFRESH: ActionId = 830;
+pub const ACT_SYS_DEV_ONLY: ActionId = 831;
+pub const ACT_SYS_KILL_CANCEL: ActionId = 832;
+pub const ACT_SYS_KILL_CONFIRM: ActionId = 833;
+pub const ACT_DEEP_SCAN: ActionId = 840;
+pub const ACT_DEEP_CAT_BASE: ActionId = 841;
+pub const ACT_DEEP_TRASH_OPEN: ActionId = 846;
+pub const ACT_DEEP_TRASH_CANCEL: ActionId = 847;
+pub const ACT_DEEP_TRASH_CONFIRM: ActionId = 848;
+pub const ACT_DEEP_DOCKER_PRUNE_OPEN: ActionId = 849;
+pub const ACT_DEEP_DOCKER_PRUNE_CANCEL: ActionId = 850;
+pub const ACT_DEEP_DOCKER_PRUNE_CONFIRM: ActionId = 851;
+pub const ACT_CLUTTER_SCAN: ActionId = 860;
+pub const ACT_CLUTTER_KIND_BASE: ActionId = 861;
+pub const ACT_CLUTTER_SELECT_ALL: ActionId = 866;
+pub const ACT_CLUTTER_CLEAR: ActionId = 867;
+pub const ACT_CLUTTER_TRASH_OPEN: ActionId = 868;
+pub const ACT_CLUTTER_TRASH_CANCEL: ActionId = 869;
+pub const ACT_CLUTTER_TRASH_CONFIRM: ActionId = 870;
+pub const ACT_RULE_AGE_BASE: ActionId = 880;
+pub const ACT_RULE_ACTION_BASE: ActionId = 885;
+pub const ACT_RULE_ADD: ActionId = 890;
+pub const ACT_RULE_AUTO_TOGGLE: ActionId = 892;
+pub const ACT_RULE_DELETE_BASE: ActionId = 900;
+pub const ACT_INDEX_REFRESH: ActionId = 910;
+pub const ACT_INDEX_CANCEL: ActionId = 911;
+pub const ACT_EXPLORER_UP: ActionId = 912;
+pub const ACT_EXPLORER_SORT_BASE: ActionId = 915;
+pub const ACT_EXPLORER_OPEN_DIR: ActionId = 920;
+pub const ACT_EXPLORER_REVEAL: ActionId = 921;
+pub const ACT_EXPLORER_COPY_PATH: ActionId = 922;
+pub const ACT_EXPLORER_SCAN_HERE: ActionId = 923;
+pub const ACT_EXPLORER_TRASH_OPEN: ActionId = 924;
+pub const ACT_EXPLORER_TRASH_CANCEL: ActionId = 925;
+pub const ACT_EXPLORER_TRASH_CONFIRM: ActionId = 926;
+pub const ACT_EXPLORER_OPEN_FILE: ActionId = 927;
+pub const ACT_EXPLORER_CLEAR_QUERY: ActionId = 928;
+pub const ACT_FILES_CLEAR_QUERY: ActionId = 929;
+pub const ACT_CANCEL_ALL_JOBS: ActionId = 930;
+pub const ACT_MAP_OPEN_EXPLORER: ActionId = 931;
+pub const ACT_UPDATE_CHECK: ActionId = 940;
+pub const ACT_UPDATE_DOWNLOAD: ActionId = 941;
+pub const ACT_UPDATE_INSTALL: ActionId = 942;
+pub const ACT_UPDATE_OPEN_URL: ActionId = 943;
+pub const ACT_UPDATE_DISMISS: ActionId = 944;
+
+pub const FIELD_PALETTE: u64 = 1;
+pub const FIELD_REPO_SEARCH: u64 = 2;
+pub const FIELD_APP_SEARCH: u64 = 3;
+pub const FIELD_AI_PROMPT: u64 = 4;
+pub const FIELD_SYS_SEARCH: u64 = 5;
+pub const FIELD_RULE_NAME: u64 = 6;
+pub const FIELD_RULE_EXTS: u64 = 7;
+pub const FIELD_FILES_SEARCH: u64 = 8;
+pub const FIELD_EXPLORER_SEARCH: u64 = 9;
+
+pub const AI_PRESETS: [(&str, &str); 3] = [
+    (
+        "Group by type",
+        "Organize loose top-level files cleanly into category subfolders (Documents, Images, Archives, Code, Installers).",
+    ),
+    (
+        "Clean stale installers",
+        "Flag installer files (.dmg, .pkg, .exe, .msi, .deb) older than 30 days for Trash and keep recent ones.",
+    ),
+    (
+        "Archive old docs",
+        "Group old PDF, Office, and CSV documents into Documents/ without deleting anything.",
+    ),
+];
+
+pub const RULE_AGE_CHOICES: [u64; 4] = [7, 30, 60, 90];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileChartMode {
+    #[default]
+    Donut,
+    Pie,
+    Radial,
+    Bar,
+}
+
+impl FileChartMode {
+    pub const ALL: [FileChartMode; 4] = [Self::Donut, Self::Pie, Self::Radial, Self::Bar];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Donut => "Donut",
+            Self::Pie => "Pie",
+            Self::Radial => "Radial",
+            Self::Bar => "Bar",
+        }
+    }
+}
+
+/// Unified Obsidian Dark / Alabaster Light brand theme matching `eay-core.github.io` & `eay-workspace`.
+pub fn brand_theme(dark: bool) -> EayTheme {
+    if dark {
+        EayTheme::dark()
+            .to_builder()
+            .accent_hex("#E0A458")
+            .color_hex(ColorRole::Canvas, "#0A0B0E")
+            .color_hex(ColorRole::Surface, "#101217")
+            .color_hex(ColorRole::Elevated, "#171A22")
+            .color_hex(ColorRole::Border, "#212530")
+            .color_hex(ColorRole::BorderStrong, "#2E3444")
+            .color_hex(ColorRole::FocusRing, "#E0A458")
+            .color_hex(ColorRole::Text, "#F1EFE9")
+            .color_hex(ColorRole::TextSecondary, "#C7C4BC")
+            .color_hex(ColorRole::TextMuted, "#8B91A1")
+            .color_hex(ColorRole::OnAccent, "#0A0B0E")
+            .chart_palette([
+                Rgba::hex(0xE0A458),
+                Rgba::hex(0x5EC48E),
+                Rgba::hex(0x60A5FA),
+                Rgba::hex(0xA78BFA),
+                Rgba::hex(0xE07A5F),
+            ])
+            .build()
+            .unwrap_or_else(|_| EayTheme::dark())
+    } else {
+        EayTheme::light()
+            .to_builder()
+            .accent_hex("#B45309")
+            .color_hex(ColorRole::Canvas, "#FAFAF8")
+            .color_hex(ColorRole::Surface, "#FFFFFF")
+            .color_hex(ColorRole::Elevated, "#F2F1EC")
+            .color_hex(ColorRole::Border, "#E4E2DC")
+            .color_hex(ColorRole::FocusRing, "#B45309")
+            .color_hex(ColorRole::Text, "#141518")
+            .color_hex(ColorRole::TextMuted, "#686B78")
+            .color_hex(ColorRole::OnAccent, "#FFFFFF")
+            .chart_palette([
+                Rgba::hex(0xB45309),
+                Rgba::hex(0x15803D),
+                Rgba::hex(0x2563EB),
+                Rgba::hex(0x7C3AED),
+                Rgba::hex(0xBE123C),
+            ])
+            .build()
+            .unwrap_or_else(|_| EayTheme::light())
+    }
+}
 /// Plus the index in [`SizeFilter::ALL`].
 pub const ACT_SIZE_BASE: ActionId = 40;
 /// Plus the index in [`AgeFilter::ALL`].
@@ -71,6 +260,23 @@ pub const ACT_JUNK_BASE: ActionId = 10_000;
 pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
 /// Plus the file's index in [`SweepApp::file_matches`].
 pub const ACT_FILE_BASE: ActionId = 3_000_000;
+pub const ACT_REPO_ITEM_BASE: ActionId = 5_000_000;
+pub const ACT_APP_TRASH_BASE: ActionId = 6_000_000;
+pub const ACT_PLAN_STEP_BASE: ActionId = 7_000_000;
+pub const ACT_SYS_KILL_BASE: ActionId = 8_000_000;
+pub const ACT_DEEP_ITEM_BASE: ActionId = 9_000_000;
+pub const ACT_CLUTTER_ITEM_BASE: ActionId = 10_000_000;
+pub const ACT_REVEAL_LARGEST_BASE: ActionId = 11_000_000;
+pub const ACT_REVEAL_REPO_BASE: ActionId = 11_100_000;
+pub const ACT_REVEAL_APP_BASE: ActionId = 11_200_000;
+pub const ACT_REVEAL_CLUTTER_BASE: ActionId = 11_300_000;
+pub const ACT_EXPLORER_ROW_BASE: ActionId = 12_000_000;
+pub const ACT_EXPLORER_CRUMB_BASE: ActionId = 12_200_000;
+pub const ACT_PALETTE_FILE_BASE: ActionId = 12_400_000;
+pub const ACT_EXPLORER_DRILL_BASE: ActionId = 12_600_000;
+pub const ACT_PALETTE_REVEAL_BASE: ActionId = 12_800_000;
+pub const ACT_PALETTE_COPY_BASE: ActionId = 12_900_000;
+pub const ACT_EXPLORE_LARGEST_BASE: ActionId = 13_000_000;
 
 /// Type filters on the Largest files page; `None` is every type.
 pub const TYPE_CHOICES: [Option<FileCategory>; 7] = [
@@ -94,10 +300,19 @@ pub const PAGE_DUPLICATES: usize = 3;
 pub const PAGE_HISTORY: usize = 4;
 pub const PAGE_ORGANIZE: usize = 5;
 pub const PAGE_TRASH: usize = 6;
-const PAGE_COUNT: usize = 7;
+pub const PAGE_MAP: usize = 7;
+pub const PAGE_REPOS: usize = 8;
+pub const PAGE_APPS: usize = 9;
+pub const PAGE_RULES: usize = 10;
+pub const PAGE_SYSTEM: usize = 11;
+pub const PAGE_DEV_DEEP: usize = 12;
+pub const PAGE_CLUTTER: usize = 13;
+pub const PAGE_EXPLORER: usize = 14;
+const PAGE_COUNT: usize = 15;
 
 pub struct SweepApp {
     theme: EayTheme,
+    dark_mode: bool,
     root: PathBuf,
     roots: Vec<PathBuf>,
     /// Mounted drives, re-read at most every [`DRIVES_TTL`] (on the next click).
@@ -115,6 +330,41 @@ pub struct SweepApp {
     file_filter: FileFilter,
     file_selected: HashSet<PathBuf>,
     files_confirm_open: bool,
+    repo_age_filter: RepoAgeFilter,
+    repo_selected: HashSet<PathBuf>,
+    repo_confirm_open: bool,
+    app_confirm_idx: Option<usize>,
+    plan_excluded: HashSet<Uuid>,
+    ai_prompt: String,
+    sys_search: String,
+    sys_dev_only: bool,
+    sys_kill_confirm: Option<(u32, String)>,
+    deep_cat_filter: Option<DeepCategory>,
+    deep_selected: HashSet<PathBuf>,
+    deep_confirm_open: bool,
+    docker_prune_confirm_open: bool,
+    clutter_filter: Option<ClutterKind>,
+    clutter_selected: HashSet<PathBuf>,
+    clutter_confirm_open: bool,
+    rule_name: String,
+    rule_exts: String,
+    rule_age_days: u64,
+    rule_action: RuleAction,
+    rule_auto_check: bool,
+    rule_last_auto_check: Option<Instant>,
+    chart_mode: FileChartMode,
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
+    repo_query: String,
+    app_query: String,
+    files_query: String,
+    explorer_dir: PathBuf,
+    explorer_query: String,
+    explorer_sort: ExplorerSort,
+    explorer_selected: Option<PathBuf>,
+    explorer_confirm_open: bool,
+    dock_icon_set: bool,
     /// Id of the last toast the user closed.
     dismissed_notice: u64,
 }
@@ -133,8 +383,10 @@ impl SweepApp {
         let mut seen = HashSet::new();
         roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
         let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
+        let explorer_dir = root.clone();
         let app = Self {
-            theme: EayTheme::default(),
+            theme: brand_theme(true),
+            dark_mode: true,
             root,
             roots,
             drives: list_drives(),
@@ -153,8 +405,50 @@ impl SweepApp {
             file_filter: FileFilter::default(),
             file_selected: HashSet::new(),
             files_confirm_open: false,
+            repo_age_filter: RepoAgeFilter::All,
+            repo_selected: HashSet::new(),
+            repo_confirm_open: false,
+            app_confirm_idx: None,
+            plan_excluded: HashSet::new(),
+            ai_prompt:
+                "Organize loose files cleanly by type and flag stale installers (>30d) for Trash."
+                    .into(),
+            sys_search: String::new(),
+            sys_dev_only: false,
+            sys_kill_confirm: None,
+            deep_cat_filter: None,
+            deep_selected: HashSet::new(),
+            deep_confirm_open: false,
+            docker_prune_confirm_open: false,
+            clutter_filter: None,
+            clutter_selected: HashSet::new(),
+            clutter_confirm_open: false,
+            rule_name: String::new(),
+            rule_exts: "dmg, pkg, zip".into(),
+            rule_age_days: 30,
+            rule_action: RuleAction::Trash,
+            rule_auto_check: false,
+            rule_last_auto_check: None,
+            chart_mode: FileChartMode::Donut,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            repo_query: String::new(),
+            app_query: String::new(),
+            files_query: String::new(),
+            explorer_dir,
+            explorer_query: String::new(),
+            explorer_sort: ExplorerSort::default(),
+            explorer_selected: None,
+            explorer_confirm_open: false,
+            dock_icon_set: false,
             dismissed_notice: 0,
         };
+        app.worker
+            .init_rules(rules_file().as_deref(), home.as_deref());
+        app.worker.init_index_cache(index_cache_file().as_deref());
+        // Quietly check GitHub Releases for a newer version on startup.
+        app.worker.check_for_updates(false);
         // An explicit folder argument means "scan this now".
         if arg.is_some() {
             app.worker.scan(app.root.clone());
@@ -178,6 +472,11 @@ impl SweepApp {
             self.dup_confirm_open = false;
             self.file_selected.clear();
             self.files_confirm_open = false;
+            self.clutter_selected.clear();
+            self.clutter_confirm_open = false;
+            self.explorer_dir = root.clone();
+            self.explorer_selected = None;
+            self.explorer_confirm_open = false;
         }
         self.root = root;
         if !self.worker.has_result(&self.root) {
@@ -202,16 +501,98 @@ impl SweepApp {
     }
 
     /// Files matching the filter, largest first; empty until the listing is ready.
-    pub(crate) fn file_matches(&self) -> Vec<ScannedFile> {
-        let FilesState::Ready(files) = self.worker.files_state(&self.root) else {
-            return Vec::new();
-        };
+    /// Returns `(matches, from_full_index)`. When `files_query` is non-empty and the
+    /// folder index is ready, searches ALL indexed files (even < 10 MB) and still
+    /// applies the active size/age/type filters.
+    pub(crate) fn file_matches_with_source(&self) -> (Vec<ScannedFile>, bool) {
         let now = chrono::Utc::now().timestamp();
-        self.file_filter
+        let query = self.files_query.trim();
+        if !query.is_empty()
+            && let Some(idx) = self.worker.index_covering(&self.root)
+        {
+            let candidates: Vec<ScannedFile> = idx
+                .search_files(query, 500)
+                .into_iter()
+                .map(|e| ScannedFile {
+                    path: e.path.clone(),
+                    size: e.size,
+                    modified_unix: e.modified_unix,
+                    is_dir: false,
+                })
+                .collect();
+            let filtered = self
+                .file_filter
+                .apply(&candidates, now)
+                .into_iter()
+                .cloned()
+                .collect();
+            return (filtered, true);
+        }
+        let FilesState::Ready(files) = self.worker.files_state(&self.root) else {
+            return (Vec::new(), false);
+        };
+        let mut out: Vec<ScannedFile> = self
+            .file_filter
             .apply(&files, now)
             .into_iter()
             .cloned()
-            .collect()
+            .collect();
+        if !query.is_empty() {
+            let q = SearchQuery::parse(query);
+            out.retain(|f| {
+                q.matches(&IndexEntry::new(
+                    f.path.clone(),
+                    f.size,
+                    f.modified_unix,
+                    false,
+                    0,
+                ))
+            });
+        }
+        (out, false)
+    }
+
+    pub(crate) fn file_matches(&self) -> Vec<ScannedFile> {
+        self.file_matches_with_source().0
+    }
+
+    pub(crate) fn palette_file_hits(&self) -> Vec<IndexEntry> {
+        let q = self.palette_query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let Some(idx) = self.worker.index_covering(&self.root) else {
+            return Vec::new();
+        };
+        idx.search(q, 15).into_iter().cloned().collect()
+    }
+
+    pub(crate) fn explorer_entries(&self) -> Vec<IndexEntry> {
+        let Some(idx) = self
+            .worker
+            .index_covering(&self.explorer_dir)
+            .or_else(|| self.worker.index_covering(&self.root))
+        else {
+            return Vec::new();
+        };
+        let q = self.explorer_query.trim();
+        if !q.is_empty() {
+            idx.search(q, 500).into_iter().cloned().collect()
+        } else {
+            idx.children_of(&self.explorer_dir, self.explorer_sort)
+                .into_iter()
+                .cloned()
+                .collect()
+        }
+    }
+
+    pub(crate) fn explorer_selected_entry(&self) -> Option<IndexEntry> {
+        let target = self.explorer_selected.as_ref()?;
+        let idx = self
+            .worker
+            .index_covering(&self.explorer_dir)
+            .or_else(|| self.worker.index_covering(&self.root))?;
+        idx.entry(target).cloned()
     }
 
     pub(crate) fn selected_files(&self) -> Vec<TrashItem> {
@@ -222,6 +603,76 @@ impl SweepApp {
                 path: f.path,
                 bytes: f.size,
                 reason: "Large file picked with the file filter".into(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn selected_repo_artifacts(&self) -> Vec<TrashItem> {
+        let ReposState::Ready(repos) = self.worker.repos_state() else {
+            return Vec::new();
+        };
+        repos
+            .iter()
+            .filter(|r| self.repo_selected.contains(&r.path))
+            .flat_map(|r| {
+                let repo_name = r.name.clone();
+                r.artifacts.iter().map(move |a| TrashItem {
+                    path: a.path.clone(),
+                    bytes: a.bytes,
+                    reason: format!("Build artifact from {repo_name} ({})", a.label),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn pending_app_removal(&self) -> Option<(String, Vec<TrashItem>)> {
+        let idx = self.app_confirm_idx?;
+        let AppsState::Ready(apps) = self.worker.apps_state() else {
+            return None;
+        };
+        let app = apps.get(idx)?;
+        let mut items = vec![TrashItem {
+            path: app.app_path.clone(),
+            bytes: app.app_bytes,
+            reason: format!("Uninstalled app {}", app.name),
+        }];
+        for leftover in &app.leftovers {
+            items.push(TrashItem {
+                path: leftover.path.clone(),
+                bytes: leftover.bytes,
+                reason: format!("Leftover ({}) for {}", leftover.kind, app.name),
+            });
+        }
+        Some((app.name.clone(), items))
+    }
+
+    pub(crate) fn selected_deep_items(&self) -> Vec<TrashItem> {
+        let DeepState::Ready(report) = self.worker.deep_state() else {
+            return Vec::new();
+        };
+        report
+            .items
+            .iter()
+            .filter(|i| self.deep_selected.contains(&i.path))
+            .map(|i| TrashItem {
+                path: i.path.clone(),
+                bytes: i.size_bytes,
+                reason: format!("Deep dev cache: {} ({})", i.label, i.category.label()),
+            })
+            .collect()
+    }
+
+    pub(crate) fn selected_clutter_items(&self) -> Vec<TrashItem> {
+        let ClutterState::Ready(items) = self.worker.clutter_state() else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|i| self.clutter_selected.contains(&i.path))
+            .map(|i| TrashItem {
+                path: i.path.clone(),
+                bytes: i.size_bytes,
+                reason: format!("Clutter sweep ({})", i.kind.label()),
             })
             .collect()
     }
@@ -343,6 +794,12 @@ impl SweepApp {
 }
 
 impl EayApp for SweepApp {
+    type Msg = SweepMsg;
+
+    fn update(&mut self, msg: Self::Msg) {
+        self.on_action(msg.0);
+    }
+
     fn title(&self) -> &str {
         "eay-sweep"
     }
@@ -351,6 +808,138 @@ impl EayApp for SweepApp {
         &self.theme
     }
 
+    fn on_system_theme(&mut self, dark: bool) {
+        self.dark_mode = dark;
+        self.theme = brand_theme(dark);
+    }
+
+    fn on_field_change(&mut self, field: u64, text: &str) {
+        match field {
+            FIELD_PALETTE => {
+                self.palette_query = text.to_string();
+                self.palette_selected = 0;
+            }
+            FIELD_REPO_SEARCH => self.repo_query = text.to_string(),
+            FIELD_APP_SEARCH => self.app_query = text.to_string(),
+            FIELD_AI_PROMPT => self.ai_prompt = text.to_string(),
+            FIELD_SYS_SEARCH => self.sys_search = text.to_string(),
+            FIELD_RULE_NAME => self.rule_name = text.to_string(),
+            FIELD_RULE_EXTS => self.rule_exts = text.to_string(),
+            FIELD_FILES_SEARCH => {
+                self.files_query = text.to_string();
+                let scanning_root = matches!(
+                    self.worker.state(&self.root),
+                    RootState::Scanning { .. }
+                        | RootState::Ready {
+                            rescanning: Some(_),
+                            ..
+                        }
+                );
+                if !scanning_root
+                    && !self.files_query.trim().is_empty()
+                    && matches!(self.worker.index_state(&self.root), IndexState::Idle)
+                {
+                    self.worker.index_folder(self.root.clone(), false);
+                }
+            }
+            FIELD_EXPLORER_SEARCH => self.explorer_query = text.to_string(),
+            _ => {}
+        }
+    }
+
+    fn on_field_submit(&mut self, field: u64) {
+        if field == FIELD_PALETTE && self.palette_open {
+            let chosen = view::palette_resolved_action(self, self.palette_selected);
+            self.palette_open = false;
+            if let Some(act) = chosen {
+                self.on_action(act);
+            }
+            self.palette_query.clear();
+        } else if field == FIELD_AI_PROMPT {
+            self.plan_excluded.clear();
+            let prompt = if self.ai_prompt.trim().is_empty() {
+                AI_PRESETS[0].1.to_string()
+            } else {
+                self.ai_prompt.trim().to_string()
+            };
+            self.worker.draft_ai_plan(self.root.clone(), prompt);
+        }
+    }
+
+    fn on_frame(&mut self, _arena: &mut UiArena, _animated_theme: &EayTheme) {
+        if !self.dock_icon_set {
+            self.dock_icon_set = true;
+            set_macos_dock_icon();
+        }
+        if self.rule_auto_check {
+            let due = self
+                .rule_last_auto_check
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+            if due {
+                self.rule_last_auto_check = Some(Instant::now());
+                self.worker.count_rule_matches();
+            }
+        }
+    }
+
+    fn on_key_named(&mut self, key: NamedKey, _modifiers: ModifiersState) {
+        if self.palette_open {
+            match key {
+                NamedKey::Escape => {
+                    self.palette_open = false;
+                    self.palette_query.clear();
+                }
+                NamedKey::ArrowDown => {
+                    self.palette_selected = self.palette_selected.saturating_add(1);
+                }
+                NamedKey::ArrowUp => {
+                    self.palette_selected = self.palette_selected.saturating_sub(1);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.page == PAGE_EXPLORER {
+            let entries = self.explorer_entries();
+            if entries.is_empty() {
+                return;
+            }
+            let cur = self
+                .explorer_selected
+                .as_ref()
+                .and_then(|p| entries.iter().position(|e| &e.path == p));
+            match key {
+                NamedKey::ArrowDown => {
+                    let next = cur.map_or(0, |i| (i + 1).min(entries.len() - 1));
+                    self.explorer_selected = Some(entries[next].path.clone());
+                }
+                NamedKey::ArrowUp => {
+                    let prev = cur.map_or(0, |i| i.saturating_sub(1));
+                    self.explorer_selected = Some(entries[prev].path.clone());
+                }
+                NamedKey::Enter => {
+                    if let Some(i) = cur {
+                        let e = &entries[i];
+                        if e.is_dir {
+                            self.explorer_dir = e.path.clone();
+                            self.explorer_selected = None;
+                            self.explorer_query.clear();
+                        } else if let Err(err) = open_path(&e.path) {
+                            self.worker.notify("Could not open", err, false);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn view(&self, arena: &mut UiArena, theme: &EayTheme) -> NodeId {
+        view::root(self, arena, theme)
+    }
+}
+
+impl SweepApp {
     fn on_action(&mut self, action: ActionId) {
         let index = |base: ActionId| (action - base) as usize;
         if self.drives_at.elapsed() > DRIVES_TTL {
@@ -359,6 +948,39 @@ impl EayApp for SweepApp {
         }
         match action {
             ACT_SCAN => self.rescan(),
+            ACT_PALETTE_OPEN => {
+                self.palette_open = true;
+                self.palette_query.clear();
+                self.palette_selected = 0;
+                // Only warm the file index when no disk scan is competing on this root.
+                let scanning_root = matches!(
+                    self.worker.state(&self.root),
+                    RootState::Scanning { .. }
+                        | RootState::Ready {
+                            rescanning: Some(_),
+                            ..
+                        }
+                );
+                if !scanning_root
+                    && matches!(self.worker.index_state(&self.root), IndexState::Idle)
+                    && self.worker.index_covering(&self.root).is_none()
+                {
+                    self.worker.index_folder(self.root.clone(), false);
+                }
+            }
+            ACT_PALETTE_CLOSE => {
+                self.palette_open = false;
+                self.palette_query.clear();
+            }
+            ACT_THEME_TOGGLE => {
+                self.dark_mode = !self.dark_mode;
+                self.theme = brand_theme(self.dark_mode);
+            }
+            a if (ACT_CHART_MODE_BASE..ACT_CHART_MODE_BASE + 4).contains(&a) => {
+                if let Some(&mode) = FileChartMode::ALL.get(index(ACT_CHART_MODE_BASE)) {
+                    self.chart_mode = mode;
+                }
+            }
             ACT_CANCEL_SCAN => self.worker.cancel(&self.root),
             ACT_PICK_FOLDER => self.pick_folder(),
             ACT_TRASH_OPEN => self.confirm_open = !self.selected.is_empty(),
@@ -453,6 +1075,521 @@ impl EayApp for SweepApp {
                     && !self.worker.has_result(&trash)
                 {
                     self.worker.scan(trash);
+                } else if self.page == PAGE_ORGANIZE && self.worker.ai_health().is_none() {
+                    self.worker.check_ai_health();
+                } else if self.page == PAGE_SYSTEM
+                    && matches!(self.worker.system_state(), SystemState::Idle)
+                {
+                    self.worker.scan_system();
+                } else if self.page == PAGE_DEV_DEEP
+                    && matches!(self.worker.deep_state(), DeepState::Idle)
+                {
+                    self.worker.scan_deep_dev();
+                } else if self.page == PAGE_EXPLORER {
+                    if !self.explorer_dir.starts_with(&self.root) {
+                        self.explorer_dir = self.root.clone();
+                    }
+                    if self.worker.index_covering(&self.explorer_dir).is_none() {
+                        self.worker.index_folder(self.root.clone(), false);
+                    }
+                }
+            }
+            ACT_REPOS_SCAN => {
+                self.repo_selected.clear();
+                self.worker.scan_repos(self.root.clone());
+            }
+            ACT_REPO_SELECT_DORMANT => {
+                if let ReposState::Ready(repos) = self.worker.repos_state() {
+                    self.repo_selected = repos
+                        .iter()
+                        .filter(|r| r.idle_days >= 30 && !r.artifacts.is_empty())
+                        .map(|r| r.path.clone())
+                        .collect();
+                }
+            }
+            ACT_REPO_TRASH_OPEN => self.repo_confirm_open = !self.repo_selected.is_empty(),
+            ACT_REPO_TRASH_CANCEL => self.repo_confirm_open = false,
+            ACT_REPO_TRASH_CONFIRM => {
+                self.repo_confirm_open = false;
+                let items = self.selected_repo_artifacts();
+                self.repo_selected.clear();
+                if !items.is_empty() {
+                    self.worker.clean(self.root.clone(), items, "folder");
+                }
+            }
+            a if (ACT_REPO_FILTER_BASE..ACT_REPO_FILTER_BASE + 4).contains(&a) => {
+                if let Some(&f) = RepoAgeFilter::ALL.get(index(ACT_REPO_FILTER_BASE)) {
+                    self.repo_age_filter = f;
+                }
+            }
+            ACT_APPS_SCAN => {
+                self.app_confirm_idx = None;
+                self.worker.scan_apps();
+            }
+            ACT_APP_REMOVE_CANCEL => self.app_confirm_idx = None,
+            ACT_APP_REMOVE_CONFIRM => {
+                if let Some((_name, items)) = self.pending_app_removal() {
+                    self.app_confirm_idx = None;
+                    self.worker.clean(self.root.clone(), items, "item");
+                    self.worker.scan_apps();
+                }
+            }
+            ACT_PLAN_LOCAL => {
+                self.plan_excluded.clear();
+                self.worker.draft_local_plan(self.root.clone());
+            }
+            ACT_PLAN_AI => {
+                self.plan_excluded.clear();
+                let prompt = if self.ai_prompt.trim().is_empty() {
+                    AI_PRESETS[0].1.to_string()
+                } else {
+                    self.ai_prompt.trim().to_string()
+                };
+                self.worker.draft_ai_plan(self.root.clone(), prompt);
+            }
+            ACT_AI_HEALTH_CHECK => self.worker.check_ai_health(),
+            a if (ACT_AI_PRESET_BASE..ACT_AI_PRESET_BASE + AI_PRESETS.len() as u64)
+                .contains(&a) =>
+            {
+                if let Some(&(_, preset)) = AI_PRESETS.get(index(ACT_AI_PRESET_BASE)) {
+                    self.ai_prompt = preset.to_string();
+                }
+            }
+            ACT_SYS_REFRESH => self.worker.scan_system(),
+            ACT_SYS_DEV_ONLY => self.sys_dev_only = !self.sys_dev_only,
+            ACT_SYS_KILL_CANCEL => self.sys_kill_confirm = None,
+            ACT_SYS_KILL_CONFIRM => {
+                if let Some((pid, _)) = self.sys_kill_confirm.take() {
+                    self.worker.kill_process(pid);
+                }
+            }
+            ACT_DEEP_SCAN => {
+                self.deep_selected.clear();
+                self.worker.scan_deep_dev();
+            }
+            a if (ACT_DEEP_CAT_BASE..ACT_DEEP_CAT_BASE + 5).contains(&a) => {
+                let i = index(ACT_DEEP_CAT_BASE);
+                self.deep_cat_filter = if i == 0 {
+                    None
+                } else {
+                    DeepCategory::ALL.get(i - 1).copied()
+                };
+            }
+            ACT_DEEP_TRASH_OPEN => self.deep_confirm_open = !self.deep_selected.is_empty(),
+            ACT_DEEP_TRASH_CANCEL => self.deep_confirm_open = false,
+            ACT_DEEP_TRASH_CONFIRM => {
+                self.deep_confirm_open = false;
+                let items = self.selected_deep_items();
+                self.deep_selected.clear();
+                if !items.is_empty() {
+                    self.worker.clean(self.root.clone(), items, "folder");
+                    self.worker.scan_deep_dev();
+                }
+            }
+            ACT_DEEP_DOCKER_PRUNE_OPEN => self.docker_prune_confirm_open = true,
+            ACT_DEEP_DOCKER_PRUNE_CANCEL => self.docker_prune_confirm_open = false,
+            ACT_DEEP_DOCKER_PRUNE_CONFIRM => {
+                self.docker_prune_confirm_open = false;
+                self.worker.prune_docker();
+            }
+            ACT_CLUTTER_SCAN => {
+                self.clutter_selected.clear();
+                self.worker.scan_clutter(self.root.clone());
+            }
+            a if (ACT_CLUTTER_KIND_BASE..ACT_CLUTTER_KIND_BASE + 5).contains(&a) => {
+                let i = index(ACT_CLUTTER_KIND_BASE);
+                self.clutter_filter = if i == 0 {
+                    None
+                } else {
+                    ClutterKind::ALL.get(i - 1).copied()
+                };
+            }
+            ACT_CLUTTER_SELECT_ALL => {
+                if let ClutterState::Ready(items) = self.worker.clutter_state() {
+                    self.clutter_selected = items
+                        .iter()
+                        .filter(|i| self.clutter_filter.is_none_or(|k| k == i.kind))
+                        .map(|i| i.path.clone())
+                        .collect();
+                }
+            }
+            ACT_CLUTTER_CLEAR => self.clutter_selected.clear(),
+            ACT_CLUTTER_TRASH_OPEN => self.clutter_confirm_open = !self.clutter_selected.is_empty(),
+            ACT_CLUTTER_TRASH_CANCEL => self.clutter_confirm_open = false,
+            ACT_CLUTTER_TRASH_CONFIRM => {
+                self.clutter_confirm_open = false;
+                let items = self.selected_clutter_items();
+                let paths = self.clutter_selected.clone();
+                self.clutter_selected.clear();
+                if !items.is_empty() {
+                    self.worker.prune_clutter(&paths);
+                    self.worker.clean(self.root.clone(), items, "item");
+                }
+            }
+            a if (ACT_RULE_AGE_BASE..ACT_RULE_AGE_BASE + 4).contains(&a) => {
+                if let Some(&days) = RULE_AGE_CHOICES.get(index(ACT_RULE_AGE_BASE)) {
+                    self.rule_age_days = days;
+                }
+            }
+            a if (ACT_RULE_ACTION_BASE..ACT_RULE_ACTION_BASE + 2).contains(&a) => {
+                self.rule_action = if index(ACT_RULE_ACTION_BASE) == 0 {
+                    RuleAction::Trash
+                } else {
+                    RuleAction::ArchiveCategory
+                };
+            }
+            ACT_RULE_ADD => {
+                let name = self.rule_name.trim().to_string();
+                let exts: Vec<String> = self
+                    .rule_exts
+                    .split(',')
+                    .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let final_name = if name.is_empty() {
+                    let ext_label = if exts.is_empty() {
+                        "all files".to_string()
+                    } else {
+                        exts.join(", ")
+                    };
+                    format!("{} ({}d+)", ext_label, self.rule_age_days)
+                } else {
+                    name
+                };
+                let rule = AutomationRule {
+                    id: Uuid::new_v4(),
+                    name: final_name,
+                    enabled: true,
+                    folder: self.root.clone(),
+                    extensions: exts,
+                    older_than_days: self.rule_age_days,
+                    min_size_mb: 0,
+                    action: self.rule_action,
+                };
+                self.rule_name.clear();
+                self.worker.add_rule(rule, rules_file().as_deref());
+                if self.rule_auto_check {
+                    self.worker.count_rule_matches();
+                }
+            }
+            ACT_RULE_AUTO_TOGGLE => {
+                self.rule_auto_check = !self.rule_auto_check;
+                if self.rule_auto_check {
+                    self.rule_last_auto_check = Some(Instant::now());
+                    self.worker.count_rule_matches();
+                }
+            }
+            a if (ACT_RULE_DELETE_BASE..ACT_RULE_DELETE_BASE + 100).contains(&a) => {
+                self.worker
+                    .delete_rule(index(ACT_RULE_DELETE_BASE), rules_file().as_deref());
+                if self.rule_auto_check {
+                    self.worker.count_rule_matches();
+                }
+            }
+            ACT_PLAN_CLEAR => {
+                self.plan_excluded.clear();
+                self.worker.clear_plan();
+            }
+            ACT_PLAN_APPLY => {
+                if let PlanState::Ready(plan) = self.worker.plan_state() {
+                    let steps: Vec<_> = plan
+                        .steps
+                        .iter()
+                        .filter(|s| !self.plan_excluded.contains(&s.step_id))
+                        .cloned()
+                        .collect();
+                    self.plan_excluded.clear();
+                    self.worker.apply_plan(self.root.clone(), steps);
+                }
+            }
+            ACT_RULES_PREVIEW => {
+                self.plan_excluded.clear();
+                self.page = PAGE_ORGANIZE;
+                self.worker.preview_rules();
+            }
+            a if (ACT_RULE_TOGGLE_BASE..ACT_RULE_TOGGLE_BASE + 50).contains(&a) => {
+                self.worker
+                    .toggle_rule(index(ACT_RULE_TOGGLE_BASE), rules_file().as_deref());
+            }
+            ACT_UPDATE_CHECK => self.worker.check_for_updates(true),
+            ACT_UPDATE_DOWNLOAD => {
+                if let sweep_domain::entities::updater::UpdateStatus::Available(info) =
+                    self.worker.update_status()
+                {
+                    self.worker.download_update(info);
+                }
+            }
+            ACT_UPDATE_INSTALL => {
+                if let sweep_domain::entities::updater::UpdateStatus::ReadyToInstall {
+                    info,
+                    path,
+                } = self.worker.update_status()
+                {
+                    self.worker.apply_update(info, path);
+                }
+            }
+            ACT_UPDATE_OPEN_URL => {
+                let url = match self.worker.update_status() {
+                    sweep_domain::entities::updater::UpdateStatus::Available(i)
+                    | sweep_domain::entities::updater::UpdateStatus::Downloading(i)
+                    | sweep_domain::entities::updater::UpdateStatus::ReadyToInstall {
+                        info: i,
+                        ..
+                    } => i.html_url,
+                    _ => "https://github.com/Eay-Core/eay-sweep/releases/latest".into(),
+                };
+                if let Err(e) = open_path(Path::new(&url)) {
+                    self.worker.notify("Could not open browser", e, false);
+                }
+            }
+            ACT_UPDATE_DISMISS => self.worker.dismiss_update_banner(),
+            ACT_CANCEL_ALL_JOBS => {
+                self.worker.cancel_all();
+                self.worker.notify(
+                    "Cancelled",
+                    "Stopped all running scans and index jobs.".into(),
+                    true,
+                );
+            }
+            ACT_MAP_OPEN_EXPLORER => {
+                self.explorer_dir = self.root.clone();
+                self.explorer_selected = None;
+                self.explorer_query.clear();
+                self.page = PAGE_EXPLORER;
+                if self.worker.index_covering(&self.root).is_none() {
+                    self.worker.index_folder(self.root.clone(), false);
+                }
+            }
+            ACT_INDEX_REFRESH => {
+                let target = if self.page == PAGE_EXPLORER {
+                    self.root.clone()
+                } else {
+                    self.root.clone()
+                };
+                self.worker.index_folder(target, true);
+            }
+            ACT_INDEX_CANCEL => self.worker.cancel_index(&self.root),
+            ACT_FILES_CLEAR_QUERY => self.files_query.clear(),
+            ACT_EXPLORER_CLEAR_QUERY => self.explorer_query.clear(),
+            ACT_EXPLORER_UP => {
+                if let Some(parent) = self.explorer_dir.parent().map(Path::to_path_buf) {
+                    self.explorer_dir = parent;
+                    self.explorer_selected = None;
+                    self.explorer_query.clear();
+                }
+            }
+            a if (ACT_EXPLORER_SORT_BASE..ACT_EXPLORER_SORT_BASE + 3).contains(&a) => {
+                if let Some(&s) = ExplorerSort::ALL.get(index(ACT_EXPLORER_SORT_BASE)) {
+                    self.explorer_sort = s;
+                }
+            }
+            ACT_EXPLORER_OPEN_DIR => {
+                if let Some(entry) = self.explorer_selected_entry()
+                    && entry.is_dir
+                {
+                    self.explorer_dir = entry.path;
+                    self.explorer_selected = None;
+                    self.explorer_query.clear();
+                }
+            }
+            ACT_EXPLORER_OPEN_FILE => {
+                if let Some(entry) = self.explorer_selected_entry() {
+                    if let Err(e) = open_path(&entry.path) {
+                        self.worker.notify("Could not open", e, false);
+                    }
+                }
+            }
+            ACT_EXPLORER_REVEAL => {
+                if let Some(entry) = self.explorer_selected_entry() {
+                    if let Err(e) = reveal_in_file_manager(&entry.path) {
+                        self.worker.notify("Could not reveal", e, false);
+                    }
+                }
+            }
+            ACT_EXPLORER_COPY_PATH => {
+                if let Some(entry) = self.explorer_selected_entry() {
+                    let s = entry.path.display().to_string();
+                    match copy_to_clipboard(&s) {
+                        Ok(()) => self.worker.notify("Path copied", s, true),
+                        Err(e) => self.worker.notify("Copy failed", e, false),
+                    }
+                }
+            }
+            ACT_EXPLORER_SCAN_HERE => {
+                if let Some(entry) = self.explorer_selected_entry() {
+                    let dir = if entry.is_dir {
+                        entry.path
+                    } else {
+                        entry.parent
+                    };
+                    self.page = PAGE_OVERVIEW;
+                    self.open(dir);
+                }
+            }
+            ACT_EXPLORER_TRASH_OPEN => {
+                if self.explorer_selected_entry().is_some() {
+                    self.explorer_confirm_open = true;
+                }
+            }
+            ACT_EXPLORER_TRASH_CANCEL => self.explorer_confirm_open = false,
+            ACT_EXPLORER_TRASH_CONFIRM => {
+                self.explorer_confirm_open = false;
+                if let Some(entry) = self.explorer_selected_entry() {
+                    let item = TrashItem {
+                        path: entry.path,
+                        bytes: entry.size,
+                        reason: "Removed from Storage Explorer".into(),
+                    };
+                    self.explorer_selected = None;
+                    let noun = if entry.is_dir { "folder" } else { "file" };
+                    self.worker.clean(self.root.clone(), vec![item], noun);
+                }
+            }
+            a if a >= ACT_EXPLORE_LARGEST_BASE => {
+                let target = self.with_report(|r| {
+                    r.largest_files
+                        .get(index(ACT_EXPLORE_LARGEST_BASE))
+                        .map(|f| f.path.clone())
+                });
+                if let Some(Some(path)) = target {
+                    if let Some(parent) = path.parent() {
+                        self.explorer_dir = parent.to_path_buf();
+                    }
+                    self.explorer_selected = Some(path);
+                    self.explorer_query.clear();
+                    self.page = PAGE_EXPLORER;
+                    if self.worker.index_covering(&self.root).is_none() {
+                        self.worker.index_folder(self.root.clone(), false);
+                    }
+                }
+            }
+            a if a >= ACT_PALETTE_COPY_BASE => {
+                if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_COPY_BASE)) {
+                    let s = entry.path.display().to_string();
+                    match copy_to_clipboard(&s) {
+                        Ok(()) => self.worker.notify("Path copied", s, true),
+                        Err(e) => self.worker.notify("Copy failed", e, false),
+                    }
+                }
+            }
+            a if a >= ACT_PALETTE_REVEAL_BASE => {
+                if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_REVEAL_BASE)) {
+                    if let Err(e) = reveal_in_file_manager(&entry.path) {
+                        self.worker.notify("Could not reveal", e, false);
+                    }
+                }
+            }
+            a if a >= ACT_EXPLORER_DRILL_BASE => {
+                if let Some(entry) = self.explorer_entries().get(index(ACT_EXPLORER_DRILL_BASE))
+                    && entry.is_dir
+                {
+                    self.explorer_dir = entry.path.clone();
+                    self.explorer_selected = None;
+                    self.explorer_query.clear();
+                }
+            }
+            a if a >= ACT_PALETTE_FILE_BASE => {
+                if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_FILE_BASE)) {
+                    let target_dir = if entry.is_dir {
+                        entry.path.clone()
+                    } else {
+                        entry.parent.clone()
+                    };
+                    self.explorer_dir = target_dir;
+                    self.explorer_selected = Some(entry.path.clone());
+                    self.explorer_query.clear();
+                    self.page = PAGE_EXPLORER;
+                }
+                self.palette_open = false;
+                self.palette_query.clear();
+            }
+            a if a >= ACT_EXPLORER_CRUMB_BASE => {
+                let crumbs: Vec<&Path> = self.explorer_dir.ancestors().collect();
+                if let Some(dir) = crumbs.iter().rev().nth(index(ACT_EXPLORER_CRUMB_BASE)) {
+                    self.explorer_dir = dir.to_path_buf();
+                    self.explorer_selected = None;
+                    self.explorer_query.clear();
+                }
+            }
+            a if a >= ACT_EXPLORER_ROW_BASE => {
+                if let Some(entry) = self.explorer_entries().get(index(ACT_EXPLORER_ROW_BASE)) {
+                    self.explorer_selected = Some(entry.path.clone());
+                }
+            }
+            a if a >= ACT_REVEAL_CLUTTER_BASE => {
+                if let ClutterState::Ready(items) = self.worker.clutter_state()
+                    && let Some(item) = items.get(index(ACT_REVEAL_CLUTTER_BASE))
+                {
+                    let _ = reveal_in_file_manager(&item.path);
+                }
+            }
+            a if a >= ACT_REVEAL_APP_BASE => {
+                if let AppsState::Ready(apps) = self.worker.apps_state()
+                    && let Some(app) = apps.get(index(ACT_REVEAL_APP_BASE))
+                {
+                    let _ = reveal_in_file_manager(&app.app_path);
+                }
+            }
+            a if a >= ACT_REVEAL_REPO_BASE => {
+                if let ReposState::Ready(repos) = self.worker.repos_state()
+                    && let Some(repo) = repos.get(index(ACT_REVEAL_REPO_BASE))
+                {
+                    let _ = reveal_in_file_manager(&repo.path);
+                }
+            }
+            a if a >= ACT_REVEAL_LARGEST_BASE => {
+                if let Some(path) = self
+                    .with_report(|r| {
+                        r.largest_files
+                            .get(index(ACT_REVEAL_LARGEST_BASE))
+                            .map(|f| f.path.clone())
+                    })
+                    .flatten()
+                {
+                    let _ = reveal_in_file_manager(&path);
+                }
+            }
+            a if a >= ACT_CLUTTER_ITEM_BASE => {
+                if let ClutterState::Ready(items) = self.worker.clutter_state()
+                    && let Some(item) = items.get(index(ACT_CLUTTER_ITEM_BASE))
+                    && !self.clutter_selected.remove(&item.path)
+                {
+                    self.clutter_selected.insert(item.path.clone());
+                }
+            }
+            a if a >= ACT_DEEP_ITEM_BASE => {
+                if let DeepState::Ready(report) = self.worker.deep_state()
+                    && let Some(item) = report.items.get(index(ACT_DEEP_ITEM_BASE))
+                    && !self.deep_selected.remove(&item.path)
+                {
+                    self.deep_selected.insert(item.path.clone());
+                }
+            }
+            a if a >= ACT_SYS_KILL_BASE => {
+                if let SystemState::Ready { snapshot, .. } = self.worker.system_state()
+                    && let Some(proc_) = snapshot.processes.get(index(ACT_SYS_KILL_BASE))
+                    && !proc_.protected
+                {
+                    self.sys_kill_confirm = Some((proc_.pid, proc_.name.clone()));
+                }
+            }
+            a if a >= ACT_PLAN_STEP_BASE => {
+                if let PlanState::Ready(plan) = self.worker.plan_state()
+                    && let Some(step) = plan.steps.get(index(ACT_PLAN_STEP_BASE))
+                    && !self.plan_excluded.remove(&step.step_id)
+                {
+                    self.plan_excluded.insert(step.step_id);
+                }
+            }
+            a if a >= ACT_APP_TRASH_BASE => {
+                self.app_confirm_idx = Some(index(ACT_APP_TRASH_BASE));
+            }
+            a if a >= ACT_REPO_ITEM_BASE => {
+                if let ReposState::Ready(repos) = self.worker.repos_state()
+                    && let Some(repo) = repos.get(index(ACT_REPO_ITEM_BASE))
+                    && !self.repo_selected.remove(&repo.path)
+                {
+                    self.repo_selected.insert(repo.path.clone());
                 }
             }
             ACT_OPEN_FDA => open_full_disk_access_settings(),
@@ -533,10 +1670,6 @@ impl EayApp for SweepApp {
             _ => {}
         }
     }
-
-    fn view(&self, arena: &mut UiArena, theme: &EayTheme) -> NodeId {
-        view::root(self, arena, theme)
-    }
 }
 
 /// The user's home folder: `HOME` on macOS/Linux, `USERPROFILE` on Windows.
@@ -559,6 +1692,14 @@ fn history_file() -> Option<PathBuf> {
             .or_else(|| Some(home_dir()?.join(".local/share")))?
     };
     Some(dir.join("eay-sweep/history.json"))
+}
+
+fn rules_file() -> Option<PathBuf> {
+    history_file().map(|p| p.with_file_name("rules.json"))
+}
+
+fn index_cache_file() -> Option<PathBuf> {
+    history_file().map(|p| p.with_file_name("file_index.json"))
 }
 
 /// Worker key for the Windows Recycle Bin.
@@ -587,6 +1728,73 @@ fn open_full_disk_access_settings() {
         .spawn();
 }
 
+/// Opens a file or folder with the OS default handler.
+fn open_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(path).status();
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open").arg(path).status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("open exited with {s}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Copies UTF-8 text to the OS clipboard without extra crate dependencies.
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("pbcopy");
+    #[cfg(target_os = "windows")]
+    let mut cmd = Command::new("clip");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xclip");
+        c.args(["-selection", "clipboard"]);
+        c
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("clipboard command exited with {status}"))
+    }
+}
+
 fn main() -> eayui_core::Result<()> {
     run_app(SweepApp::new())
 }
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(APP_ICON_PNG);
+    if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.setApplicationIconImage(Some(&img)) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_macos_dock_icon() {}

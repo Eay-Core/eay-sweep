@@ -37,6 +37,44 @@ impl FileOperationPort for TrashExecutor {
             .await
             .map_err(|e| AppError::Io(e.to_string()))?
     }
+
+    async fn restore_moved(&self, current_path: &Path, original: &Path) -> Result<(), AppError> {
+        let (from, to) = (current_path.to_path_buf(), original.to_path_buf());
+        tokio::task::spawn_blocking(move || restore_moved_item(&from, &to))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))?
+    }
+}
+
+/// Moves a relocated item back to `original`. Validates both paths with `SafetyGuard`,
+/// never overwrites an existing `original`, and best-effort removes the emptied old parent.
+pub fn restore_moved_item(current_path: &Path, original: &Path) -> Result<(), AppError> {
+    if !current_path.is_absolute() || !original.is_absolute() {
+        return Err(refuse(current_path, original));
+    }
+    SafetyGuard::validate_path(current_path)?;
+    SafetyGuard::validate_path(original)?;
+    if original.symlink_metadata().is_ok() {
+        return Err(AppError::Io(
+            "something already exists at the original path".into(),
+        ));
+    }
+    if current_path.symlink_metadata().is_err() {
+        return Err(AppError::Io("moved item no longer exists".into()));
+    }
+    if let Some(parent) = original.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AppError::Io(e.to_string()))?;
+    }
+    std::fs::rename(current_path, original).map_err(|e| AppError::Io(e.to_string()))?;
+    if let Some(old_parent) = current_path.parent()
+        && old_parent != original.parent().unwrap_or(old_parent)
+        && std::fs::read_dir(old_parent)
+            .map(|mut rd| rd.next().is_none())
+            .unwrap_or(false)
+    {
+        let _ = std::fs::remove_dir(old_parent);
+    }
+    Ok(())
 }
 
 /// Moves `path` to the Trash and returns where it landed, so Undo can find it again.
@@ -251,6 +289,33 @@ mod tests {
         restore_item(&in_trash, &file).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"undo me");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_moved_reverts_and_never_overwrites() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/sweep-restore-moved-{}",
+            std::process::id()
+        ));
+        let orig = base.join("report.pdf");
+        let moved_dir = base.join("Documents");
+        let moved = moved_dir.join("report.pdf");
+        std::fs::create_dir_all(&moved_dir).unwrap();
+        std::fs::write(&moved, b"hello").unwrap();
+
+        restore_moved_item(&moved, &orig).unwrap();
+        assert!(orig.exists() && !moved.exists());
+        assert!(
+            !moved_dir.exists(),
+            "empty destination folder should be pruned"
+        );
+
+        // Refuses to overwrite an existing original.
+        std::fs::create_dir_all(&moved_dir).unwrap();
+        std::fs::write(&moved, b"new").unwrap();
+        assert!(restore_moved_item(&moved, &orig).is_err());
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]

@@ -146,6 +146,7 @@ mod tests {
                 in_trash: None,
                 bytes: 5,
                 restored: false,
+                kind: sweep_domain::entities::history::HistoryItemKind::Trash,
             }],
         );
         repo.save(std::slice::from_ref(&rec)).unwrap();

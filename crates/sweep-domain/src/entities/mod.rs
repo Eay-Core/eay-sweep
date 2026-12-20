@@ -1,4 +1,12 @@
 pub mod action_plan;
+pub mod apps;
+pub mod clutter;
+pub mod dev_deep;
 pub mod duplicates;
+pub mod file_index;
 pub mod history;
+pub mod repo;
+pub mod rules;
 pub mod scan_report;
+pub mod system;
+pub mod updater;

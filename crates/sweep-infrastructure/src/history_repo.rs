@@ -44,7 +44,7 @@ impl HistoryRepoPort for JsonHistoryRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sweep_domain::entities::history::TrashedItem;
+    use sweep_domain::entities::history::{HistoryItemKind, TrashedItem};
 
     #[test]
     fn round_trips_and_caps_records() {
@@ -60,6 +60,7 @@ mod tests {
                     in_trash: None,
                     bytes: i,
                     restored: false,
+                    kind: HistoryItemKind::Trash,
                 }],
             )
         };

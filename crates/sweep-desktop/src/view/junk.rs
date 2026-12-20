@@ -1,8 +1,9 @@
+use super::icons;
 use super::kit;
 use super::{plural, rel, selection};
 use crate::*;
 use eayui_components::{
-    Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, IconKind, Item, ItemActions,
+    Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind, Item, ItemActions,
     ItemContent, ItemFooter, ItemGroup, ItemMedia, ItemSize, ItemVariant, VirtualList, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
@@ -64,14 +65,14 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
 
     let actions = ui!(arena, t =>
         Row(gap: t.space.xs, items_center, children: [
-            Button("Select all", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: ACT_SELECT_ALL),
-            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: ACT_SELECT_NONE),
+            Button("Select all", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_SELECT_ALL)),
+            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: msg(ACT_SELECT_NONE)),
             Button(
                 if n_sel == 0 { "Move to Trash".to_string() } else { format!("Move {n_sel} to Trash · {}", format_bytes(sel_bytes)) },
                 variant: ButtonVariant::Danger,
                 size: ControlSize::Sm,
                 disabled: n_sel == 0 || busy,
-                on_click: ACT_TRASH_OPEN,
+                on_click: msg(ACT_TRASH_OPEN),
             ),
         ])
     );
@@ -103,7 +104,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
         CheckboxState::Indeterminate
     };
     let check = ui!(arena, t =>
-        Checkbox(state, anim_id: 1_000_000 + g.k as u64, on_click: ACT_GROUP_TOGGLE_BASE + g.k as u64)
+        Checkbox(state, anim_id: 1_000_000 + g.k as u64, on_click: msg(ACT_GROUP_TOGGLE_BASE + g.k as u64))
     );
     let media = ItemMedia::new(check).build(arena, t);
     let desc = format!(
@@ -116,9 +117,13 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
             String::new()
         }
     );
+    let (kind_icon, kind_color) = icons::junk_icon(g.kind);
     let lines = ui!(arena, t =>
         Column(w_full, gap: 2.0, children: [
-            Text(g.kind.label(), size: t.type_scale.small, weight: SemiBold, no_wrap: true),
+            Row(gap: 6.0, items_center, children: [
+                Icon(kind_icon, size: 15.0, color: kind_color),
+                Text(g.kind.label(), size: t.type_scale.small, weight: SemiBold, no_wrap: true),
+            ]),
             Text(desc, size: t.type_scale.caption, color: c.text_muted, no_wrap: true),
         ])
     );
@@ -128,7 +133,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
             if expanded { "Hide" } else { "Show folders" },
             variant: ButtonVariant::Ghost,
             size: ControlSize::Sm,
-            on_click: ACT_GROUP_EXPAND_BASE + g.k as u64,
+            on_click: msg(ACT_GROUP_EXPAND_BASE + g.k as u64),
         )
     );
     let mut item = Item::new()
@@ -150,7 +155,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
                         label: rel(r, &j.path),
                         description: format_bytes(j.bytes),
                         anim_id: idx as u64,
-                        on_click: ACT_JUNK_BASE + idx as u64,
+                        on_click: msg(ACT_JUNK_BASE + idx as u64),
                     ))
                 )
             }, row_gap: ROW_GAP)

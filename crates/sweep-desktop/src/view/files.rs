@@ -1,10 +1,11 @@
+use super::icons;
 use super::kit::{self, ListRow};
 use super::{plural, progress, rel, root_label};
 use crate::worker::FilesState;
 use crate::*;
 use eayui_components::{
-    Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, IconKind, ItemGroup, ToggleGroup,
-    ToggleGroupItem, VirtualList, ui,
+    Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind, ItemGroup,
+    TextInput, ToggleGroup, ToggleGroupItem, VirtualList, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_application::use_cases::filter_files::{AgeFilter, MAX_MATCHES, MIN_SIZE, SizeFilter};
@@ -14,10 +15,10 @@ use sweep_domain::value_objects::byte_size::format_bytes;
 const ROW_H: f32 = 44.0;
 const SCROLL_FILES: u64 = 10;
 
-/// Filter bar, then either the scan's largest files (no filter) or the filtered listing.
+/// Filter bar + search input, then either the scan's largest files (no filter/query) or the filtered listing.
 pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let filters = filter_bar(app, arena, t);
-    let body = if app.file_filter.is_active() {
+    let body = if app.file_filter.is_active() || !app.files_query.trim().is_empty() {
         filtered(app, arena, t)
     } else {
         largest(r, arena, t)
@@ -27,66 +28,83 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
 
 fn filter_bar(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let f = app.file_filter;
-    let size = ToggleGroup::new(
-        SizeFilter::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, s)| ToggleGroupItem::new(s.label(), f.size == *s, ACT_SIZE_BASE + i as u64)),
-    )
+    let search_input = TextInput::new(app.files_query.as_str())
+        .placeholder("Search files (name, path, ext:dmg, >100mb)…")
+        .field_id(FIELD_FILES_SEARCH)
+        .size(ControlSize::Sm)
+        .build(arena, t);
+    let search = ui!(arena, t =>
+        Row(w_full, gap: t.space.sm, items_center, children: [
+            Icon(IconKind::Search, size: 15.0, color: t.colors.text_muted),
+            Container(grow: 1.0, min_w: 0.0, child: search_input),
+            if !app.files_query.is_empty() {
+                Button("Clear search", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_FILES_CLEAR_QUERY))
+            }
+        ])
+    );
+    let size = ToggleGroup::new(SizeFilter::ALL.iter().enumerate().map(|(i, s)| {
+        ToggleGroupItem::new(s.label(), f.size == *s, msg(ACT_SIZE_BASE + i as u64))
+    }))
     .size(ControlSize::Sm)
     .build(arena, t);
-    let age = ToggleGroup::new(
-        AgeFilter::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, a)| ToggleGroupItem::new(a.label(), f.age == *a, ACT_AGE_BASE + i as u64)),
-    )
-    .size(ControlSize::Sm)
-    .build(arena, t);
+    let age =
+        ToggleGroup::new(AgeFilter::ALL.iter().enumerate().map(|(i, a)| {
+            ToggleGroupItem::new(a.label(), f.age == *a, msg(ACT_AGE_BASE + i as u64))
+        }))
+        .size(ControlSize::Sm)
+        .build(arena, t);
     let types = ToggleGroup::new(TYPE_CHOICES.iter().enumerate().map(|(i, c)| {
         ToggleGroupItem::new(
             c.map_or("All types", |c| c.label()),
             f.category == *c,
-            ACT_TYPE_BASE + i as u64,
+            msg(ACT_TYPE_BASE + i as u64),
         )
     }))
     .size(ControlSize::Sm)
     .build(arena, t);
     ui!(arena, t =>
-        Row(w_full, gap: t.space.sm, wrap, items_center, children: [size, age, types])
+        Column(w_full, gap: t.space.sm, children: [
+            search,
+            Row(w_full, gap: t.space.sm, wrap, items_center, children: [size, age, types]),
+        ])
     )
 }
 
-/// The filtered listing of files of [`MIN_SIZE`] or more, selectable for the Trash.
+/// The filtered listing of files (full index when searching, else files of [`MIN_SIZE`] or more), selectable for the Trash.
 fn filtered(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let intro = format!(
         "Looks at files of {} or more in {}, skipping .git and dependency/build folders.",
         format_bytes(MIN_SIZE),
         root_label(&app.root)
     );
-    let files = match app.worker.files_state(&app.root) {
-        FilesState::Running { started, entries } => {
-            let p = progress(arena, t, "Listing big files".into(), entries, started);
-            let cancel = ui!(arena, t =>
-                Button("Cancel", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_FILES_CANCEL)
-            );
-            return kit::panel(arena, t, "Filtering files", &intro, Some(cancel), p);
-        }
-        FilesState::Ready(_) => app.file_matches(),
-        state => {
-            let title = match &state {
-                FilesState::Failed(e) => format!("Listing failed: {e}"),
-                FilesState::Cancelled => "Listing cancelled".into(),
-                _ => "Filter big files".into(),
-            };
-            let go = ui!(arena, t =>
-                Button("List files", variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: ACT_FILES_REFRESH)
-            );
-            return kit::empty(arena, t, IconKind::Search, &title, &intro, vec![go]);
+    let (files, from_full_index) = app.file_matches_with_source();
+    let files = if from_full_index {
+        files
+    } else {
+        match app.worker.files_state(&app.root) {
+            FilesState::Running { started, entries } => {
+                let p = progress(arena, t, "Listing big files".into(), entries, started);
+                let cancel = ui!(arena, t =>
+                    Button("Cancel", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_FILES_CANCEL))
+                );
+                return kit::panel(arena, t, "Filtering files", &intro, Some(cancel), p);
+            }
+            FilesState::Ready(_) => files,
+            state => {
+                let title = match &state {
+                    FilesState::Failed(e) => format!("Listing failed: {e}"),
+                    FilesState::Cancelled => "Listing cancelled".into(),
+                    _ => "Filter big files".into(),
+                };
+                let go = ui!(arena, t =>
+                    Button("List files", variant: ButtonVariant::Primary, size: ControlSize::Sm, on_click: msg(ACT_FILES_REFRESH))
+                );
+                return kit::empty(arena, t, IconKind::Search, &title, &intro, vec![go]);
+            }
         }
     };
     let refresh = ui!(arena, t =>
-        Button("Refresh", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: ACT_FILES_REFRESH)
+        Button("Refresh", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_FILES_REFRESH))
     );
     if files.is_empty() {
         return kit::empty(
@@ -106,14 +124,14 @@ fn filtered(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let busy = app.worker.running().contains(&app.root);
     let actions = ui!(arena, t =>
         Row(gap: t.space.xs, items_center, children: [
-            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: ACT_FILES_CLEAR),
+            Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: msg(ACT_FILES_CLEAR)),
             refresh,
             Button(
                 if n_sel == 0 { "Move to Trash".to_string() } else { format!("Move {n_sel} to Trash · {}", format_bytes(sel_bytes)) },
                 variant: ButtonVariant::Danger,
                 size: ControlSize::Sm,
                 disabled: n_sel == 0 || busy,
-                on_click: ACT_FILES_TRASH_OPEN,
+                on_click: msg(ACT_FILES_TRASH_OPEN),
             ),
         ])
     );
@@ -136,14 +154,19 @@ fn filtered(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 .unwrap_or_else(|| "this folder".into());
             let date = chrono::DateTime::from_timestamp(f.modified_unix, 0)
                 .map_or_else(|| "unknown".into(), |d| d.format("%Y-%m-%d").to_string());
+            let (icon, tint) = icons::file_icon(&f.path);
+            let icon_color = tint.unwrap_or(t.colors.text_muted);
             ui!(a, t =>
-                Container(h: ROW_H, w_full, px: t.space.sm, child: Checkbox(
-                    if checked { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    label: format!("{name} · {}", format_bytes(f.size)),
-                    description: format!("{folder} · modified {date}"),
-                    anim_id: 3_000_000 + i as u64,
-                    on_click: ACT_FILE_BASE + i as u64,
-                ))
+                Row(h: ROW_H, w_full, px: t.space.sm, gap: t.space.sm, items_center, children: [
+                    Icon(icon, size: 16.0, color: icon_color),
+                    Container(grow: 1.0, min_w: 0.0, child: Checkbox(
+                        if checked { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                        label: format!("{name} · {}", format_bytes(f.size)),
+                        description: format!("{folder} · modified {date}"),
+                        anim_id: 3_000_000 + i as u64,
+                        on_click: msg(ACT_FILE_BASE + i as u64),
+                    )),
+                ])
             )
         })
     );
@@ -151,6 +174,11 @@ fn filtered(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         " (the largest shown)"
     } else {
         ""
+    };
+    let source_note = if from_full_index {
+        "from full file index (all sizes)"
+    } else {
+        "files ≥ 10 MB"
     };
     kit::panel(
         arena,
@@ -160,7 +188,7 @@ fn filtered(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             plural(files.len() as u64, "file"),
             format_bytes(total)
         ),
-        &format!("Largest first{capped}. Pick files to move to the Trash."),
+        &format!("Largest first{capped} · {source_note}. Pick files to move to the Trash."),
         Some(actions),
         body,
     )
@@ -179,7 +207,7 @@ fn largest(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         );
     }
     let mut rows = Vec::new();
-    for f in &r.largest_files {
+    for (i, f) in r.largest_files.iter().enumerate() {
         let name = f
             .path
             .file_name()
@@ -190,8 +218,26 @@ fn largest(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             .map(|p| rel(r, p))
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| "this folder".into());
-        let mut row = ListRow::new(IconKind::File, &name, &folder);
-        row.trailing = vec![kit::amount(arena, t, format_bytes(f.bytes))];
+        let reveal_btn = Button::new("Reveal")
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .leading_icon(IconKind::ExternalLink)
+            .on_click(msg(ACT_REVEAL_LARGEST_BASE + i as u64))
+            .build(arena, t);
+        let explore_btn = Button::new("Explorer")
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .leading_icon(IconKind::FolderOpen)
+            .on_click(msg(ACT_EXPLORE_LARGEST_BASE + i as u64))
+            .build(arena, t);
+        let (icon, tint) = icons::file_icon(&f.path);
+        let mut row = ListRow::new(icon, &name, &folder);
+        row.tint = tint;
+        row.trailing = vec![
+            kit::amount(arena, t, format_bytes(f.bytes)),
+            explore_btn,
+            reveal_btn,
+        ];
         rows.push(row.build(arena, t));
     }
     let list = ItemGroup::new(rows).gap(2.0).build(arena, t);

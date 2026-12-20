@@ -31,11 +31,14 @@ pub enum JunkKind {
     ComposerCache,
     HomebrewCache,
     CocoaPodsCache,
+    WindowsTemp,
+    WindowsCrashDumps,
+    WindowsBrowserCache,
 }
 
 impl JunkKind {
     /// Every kind, in display order.
-    pub const ALL: [JunkKind; 25] = [
+    pub const ALL: [JunkKind; 28] = [
         JunkKind::NodeModules,
         JunkKind::RustTarget,
         JunkKind::ComposerVendor,
@@ -61,6 +64,9 @@ impl JunkKind {
         JunkKind::ComposerCache,
         JunkKind::HomebrewCache,
         JunkKind::CocoaPodsCache,
+        JunkKind::WindowsTemp,
+        JunkKind::WindowsCrashDumps,
+        JunkKind::WindowsBrowserCache,
     ];
 
     /// Short human-readable label for UI and plan reasons.
@@ -91,6 +97,9 @@ impl JunkKind {
             Self::ComposerCache => "Composer cache",
             Self::HomebrewCache => "Homebrew downloads",
             Self::CocoaPodsCache => "CocoaPods cache",
+            Self::WindowsTemp => "Windows Temp cache",
+            Self::WindowsCrashDumps => "Windows CrashDumps",
+            Self::WindowsBrowserCache => "App / browser GPU & code cache",
         }
     }
 
@@ -178,11 +187,11 @@ pub fn classify_dir(path: &Path, siblings: Markers, contents: Markers) -> Option
             OtherBuild
         }
         (n, ..) if n.starts_with("cmake-build-") => OtherBuild,
-        ("_cacache", ".npm", _) => NpmCache,
-        ("Yarn", "Caches", _) | ("yarn", ".cache", _) => YarnCache,
-        ("store", "pnpm", _) => PnpmStore,
-        ("pip", "Caches" | ".cache", _) => PipCache,
-        ("go-build", "Caches" | ".cache", _) | ("mod", "pkg", "go") => GoCache,
+        ("_cacache", ".npm", _) | ("Cache", "npm", _) | ("npm-cache", "Local", _) => NpmCache,
+        ("Yarn", "Caches", _) | ("yarn", ".cache", _) | ("Cache", "Yarn", _) => YarnCache,
+        ("store", "pnpm", _) | ("store", "Cache", "pnpm") => PnpmStore,
+        ("pip", "Caches" | ".cache", _) | ("Cache", "pip", _) => PipCache,
+        ("go-build", "Caches" | ".cache" | "Local", _) | ("mod", "pkg", "go") => GoCache,
         ("caches", ".gradle", _) => GradleCache,
         ("repository", ".m2", _) => MavenRepo,
         ("registry", ".cargo", _) => CargoRegistry,
@@ -190,6 +199,9 @@ pub fn classify_dir(path: &Path, siblings: Markers, contents: Markers) -> Option
         ("composer", "Caches" | ".cache", _) | ("cache", ".composer", _) => ComposerCache,
         ("Homebrew", "Caches", _) => HomebrewCache,
         ("CocoaPods", "Caches", _) => CocoaPodsCache,
+        ("Temp", "Local", "AppData") | ("Temp", "Local", _) => WindowsTemp,
+        ("CrashDumps", "Local", "AppData") | ("CrashDumps", "Local", _) => WindowsCrashDumps,
+        ("Code Cache" | "GPUCache" | "ShaderCache" | "GrShaderCache", ..) => WindowsBrowserCache,
         _ => return None,
     };
     Some(kind)
@@ -284,6 +296,22 @@ mod tests {
         assert_eq!(
             kind("/Users/me/.pub-cache/hosted", none),
             Some(JunkKind::PubCache)
+        );
+        assert_eq!(
+            kind("/Users/me/AppData/Local/Temp", none),
+            Some(JunkKind::WindowsTemp)
+        );
+        assert_eq!(
+            kind("/Users/me/AppData/Local/CrashDumps", none),
+            Some(JunkKind::WindowsCrashDumps)
+        );
+        assert_eq!(
+            kind("/Users/me/AppData/Local/Google/Chrome/Code Cache", none),
+            Some(JunkKind::WindowsBrowserCache)
+        );
+        assert_eq!(
+            kind("/Users/me/AppData/Local/npm-cache", none),
+            Some(JunkKind::NpmCache)
         );
         assert_eq!(kind("/Users/me/stuff/mod", none), None);
         assert!(JunkKind::GoCache.is_global_cache());

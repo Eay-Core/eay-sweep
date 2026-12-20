@@ -37,15 +37,19 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                     variant: ButtonVariant::Outline,
                     size: ControlSize::Sm,
                     disabled: busy || r.restorable() == 0,
-                    on_click: ACT_UNDO_BASE + i as u64,
+                    on_click: msg(ACT_UNDO_BASE + i as u64),
                 )
             )
         };
-        let title = format!(
-            "Moved {} to Trash · {}",
-            plural(r.items.len() as u64, &r.noun),
-            format_bytes(r.bytes())
-        );
+        let title = if r.has_moves() {
+            format!("Reorganized {}", plural(r.items.len() as u64, &r.noun))
+        } else {
+            format!(
+                "Moved {} to Trash · {}",
+                plural(r.items.len() as u64, &r.noun),
+                format_bytes(r.bytes())
+            )
+        };
         let detail = format!(
             "{} · in {} · {}",
             when(r.at_unix),
@@ -71,7 +75,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         arena,
         t,
         "Cleanups",
-        "Undo moves items back where they were. It stops working once items leave the Trash; nothing is ever overwritten.",
+        "Undo moves trashed items and AI Organize moves/renames back where they were. Nothing is ever overwritten.",
         None,
         list,
     )

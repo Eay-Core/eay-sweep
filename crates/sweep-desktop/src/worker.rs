@@ -1,9 +1,14 @@
 mod dupes;
+mod extras;
 mod files;
 mod history;
+mod index;
+mod updater;
 
 pub use dupes::DupState;
+pub use extras::{AppsState, ClutterState, DeepState, PlanState, ReposState, SystemState};
 pub use files::FilesState;
+pub use index::IndexState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -17,6 +22,7 @@ use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 use sweep_infrastructure::scanner::JwalkScanner;
 use sweep_infrastructure::trash_executor::{TrashExecutor, empty_trash};
+pub use updater::APP_VERSION;
 
 /// Result message of a clean, shown as a toast. `ok` is false when some items failed.
 #[derive(Clone)]
@@ -72,9 +78,15 @@ struct Shared {
     dup_results: HashMap<PathBuf, dupes::DupOutcome>,
     files_jobs: HashMap<PathBuf, files::FilesJob>,
     files_results: HashMap<PathBuf, files::FilesOutcome>,
+    index_jobs: HashMap<PathBuf, index::IndexJob>,
+    index_results: HashMap<PathBuf, index::IndexOutcome>,
+    index_cache_path: Option<PathBuf>,
+    update_status: sweep_domain::entities::updater::UpdateStatus,
+    update_dismissed: bool,
     /// Executed cleanups, oldest first (mirrors the history file).
     records: Vec<CleanupRecord>,
     notice: Option<Notice>,
+    extras: extras::ExtrasShared,
 }
 
 /// Runs scans and cleans on background threads, any number at once, one per folder.
@@ -133,6 +145,17 @@ impl Worker {
         lock(&self.shared).notice.clone()
     }
 
+    pub fn notify(&self, title: &'static str, text: String, ok: bool) {
+        let mut s = lock(&self.shared);
+        let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
+        s.notice = Some(Notice {
+            id,
+            title,
+            text,
+            ok,
+        });
+    }
+
     /// Starts a background scan of `root` unless one is already running for it.
     pub fn scan(&self, root: PathBuf) {
         let scanner = JwalkScanner::default();
@@ -165,10 +188,28 @@ impl Worker {
         });
     }
 
-    /// Stops the scan running for `root`, if any.
+    /// Stops the scan (and any background file index) running for `root`.
     pub fn cancel(&self, root: &Path) {
         if let Some(Job::Scanning { scanner, .. }) = lock(&self.shared).jobs.get(root) {
             scanner.cancel.store(true, Ordering::Relaxed);
+        }
+        self.cancel_index(root);
+    }
+
+    pub fn index_running(&self) -> usize {
+        lock(&self.shared).index_jobs.len()
+    }
+
+    /// Cancels every running scan and file index job.
+    pub fn cancel_all(&self) {
+        let s = lock(&self.shared);
+        for job in s.jobs.values() {
+            if let Job::Scanning { scanner, .. } = job {
+                scanner.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        for job in s.index_jobs.values() {
+            job.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -209,6 +250,7 @@ impl Worker {
                 let trashed = out.trashed.iter().map(|t| t.original.clone()).collect();
                 dupes::prune(&mut s, &trashed);
                 files::prune(&mut s, &trashed);
+                index::prune(&mut s, &trashed);
                 let record = CleanupRecord::new(root.clone(), noun, out.trashed.clone());
                 s.records.push(record);
             }

@@ -1,7 +1,7 @@
 use crate::ports::FileOperationPort;
 use std::path::PathBuf;
 use std::sync::Arc;
-use sweep_domain::entities::history::CleanupRecord;
+use sweep_domain::entities::history::{CleanupRecord, HistoryItemKind};
 
 /// Result of an undo: how many items came back and which could not (with why).
 #[derive(Debug, Default)]
@@ -24,12 +24,19 @@ impl UndoCleanupUseCase {
     pub async fn undo(&self, record: &mut CleanupRecord) -> UndoOutcome {
         let mut out = UndoOutcome::default();
         for item in record.items.iter_mut().filter(|i| !i.restored) {
-            let Some(in_trash) = &item.in_trash else {
-                out.failed
-                    .push((item.original.clone(), "Trash location unknown".into()));
+            let Some(location) = &item.in_trash else {
+                let msg = match item.kind {
+                    HistoryItemKind::Trash => "Trash location unknown",
+                    HistoryItemKind::Move => "Destination location unknown",
+                };
+                out.failed.push((item.original.clone(), msg.into()));
                 continue;
             };
-            match self.ops.restore(in_trash, &item.original).await {
+            let res = match item.kind {
+                HistoryItemKind::Trash => self.ops.restore(location, &item.original).await,
+                HistoryItemKind::Move => self.ops.restore_moved(location, &item.original).await,
+            };
+            match res {
                 Ok(()) => {
                     item.restored = true;
                     out.restored += 1;
@@ -64,6 +71,13 @@ mod tests {
                 Ok(())
             }
         }
+        async fn restore_moved(&self, current: &Path, _: &Path) -> Result<(), AppError> {
+            if current.ends_with("missing") {
+                Err(AppError::Io("moved item missing".into()))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     fn item(orig: &str, in_trash: Option<&str>, restored: bool) -> TrashedItem {
@@ -72,6 +86,7 @@ mod tests {
             in_trash: in_trash.map(PathBuf::from),
             bytes: 1,
             restored,
+            kind: HistoryItemKind::Trash,
         }
     }
 
@@ -94,5 +109,37 @@ mod tests {
         assert_eq!(out.failed.len(), 2);
         assert!(rec.items[0].restored && !rec.items[1].restored);
         assert_eq!(rec.restorable(), 1); // /u/b can be retried
+    }
+
+    #[tokio::test]
+    async fn dispatches_move_items_to_restore_moved() {
+        let mut rec = CleanupRecord::new(
+            PathBuf::from("/u"),
+            "step",
+            vec![
+                TrashedItem {
+                    original: PathBuf::from("/u/report.pdf"),
+                    in_trash: Some(PathBuf::from("/u/Documents/report.pdf")),
+                    bytes: 120,
+                    restored: false,
+                    kind: HistoryItemKind::Move,
+                },
+                TrashedItem {
+                    original: PathBuf::from("/u/old.pdf"),
+                    in_trash: Some(PathBuf::from("/u/Documents/missing")),
+                    bytes: 80,
+                    restored: false,
+                    kind: HistoryItemKind::Move,
+                },
+            ],
+        );
+        assert!(rec.has_moves());
+        let out = UndoCleanupUseCase::new(Arc::new(FakeOps))
+            .undo(&mut rec)
+            .await;
+        assert_eq!(out.restored, 1);
+        assert_eq!(out.failed.len(), 1);
+        assert!(rec.items[0].restored);
+        assert!(!rec.items[1].restored);
     }
 }

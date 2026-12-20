@@ -1,0 +1,16 @@
+[package]
+name = "sweep-mcp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "eay-sweep-mcp"
+path = "src/main.rs"
+
+[dependencies]
+sweep-domain = { path = "../sweep-domain" }
+sweep-application = { path = "../sweep-application" }
+sweep-infrastructure = { path = "../sweep-infrastructure" }
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
