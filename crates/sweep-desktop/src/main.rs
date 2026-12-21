@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use sweep_application::ports::ScannedFile;
 use sweep_application::use_cases::clean_junk::TrashItem;
 use sweep_application::use_cases::filter_files::{AgeFilter, FileFilter, SizeFilter};
+use sweep_domain::entities::backup::{BackupMode, BackupTarget};
 use sweep_domain::entities::clutter::ClutterKind;
 use sweep_domain::entities::dev_deep::DeepCategory;
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
@@ -135,6 +136,18 @@ pub const ACT_PREF_NOTIFY_SCAN: ActionId = 950;
 pub const ACT_PREF_NOTIFY_CLEAN: ActionId = 951;
 pub const ACT_PREF_AUTO_UPDATE: ActionId = 952;
 pub const ACT_PREF_TOAST_BASE: ActionId = 955;
+pub const ACT_BACKUP_MODE_COPY: ActionId = 960;
+pub const ACT_BACKUP_MODE_OFFLOAD: ActionId = 961;
+pub const ACT_BACKUP_COMPRESS_TOGGLE: ActionId = 962;
+pub const ACT_BACKUP_RUN_ROOT: ActionId = 963;
+pub const ACT_BACKUP_ADD_TARGET: ActionId = 964;
+pub const ACT_BACKUP_KIND_BASE: ActionId = 965;
+pub const ACT_EXPLORER_BACKUP: ActionId = 970;
+pub const ACT_EXPLORER_OFFLOAD: ActionId = 971;
+pub const ACT_BACKUP_SELECT_BASE: ActionId = 980;
+pub const ACT_BACKUP_TEST_BASE: ActionId = 1_100;
+pub const ACT_BACKUP_DELETE_BASE: ActionId = 1_200;
+pub const ACT_BACKUP_RESTORE_BASE: ActionId = 1_300;
 
 pub const FIELD_PALETTE: u64 = 1;
 pub const FIELD_REPO_SEARCH: u64 = 2;
@@ -145,6 +158,19 @@ pub const FIELD_RULE_NAME: u64 = 6;
 pub const FIELD_RULE_EXTS: u64 = 7;
 pub const FIELD_FILES_SEARCH: u64 = 8;
 pub const FIELD_EXPLORER_SEARCH: u64 = 9;
+pub const FIELD_BACKUP_NAME: u64 = 10;
+pub const FIELD_BACKUP_LOCAL_PATH: u64 = 11;
+pub const FIELD_BACKUP_S3_ENDPOINT: u64 = 12;
+pub const FIELD_BACKUP_S3_REGION: u64 = 13;
+pub const FIELD_BACKUP_S3_BUCKET: u64 = 14;
+pub const FIELD_BACKUP_S3_PREFIX: u64 = 15;
+pub const FIELD_BACKUP_S3_ACCESS_KEY: u64 = 16;
+pub const FIELD_BACKUP_S3_SECRET_KEY: u64 = 17;
+pub const FIELD_BACKUP_DAV_URL: u64 = 18;
+pub const FIELD_BACKUP_DAV_USER: u64 = 19;
+pub const FIELD_BACKUP_DAV_PASS: u64 = 20;
+pub const FIELD_BACKUP_RCLONE_REMOTE: u64 = 21;
+pub const FIELD_BACKUP_RCLONE_PATH: u64 = 22;
 
 pub const AI_PRESETS: [(&str, &str); 3] = [
     (
@@ -317,7 +343,8 @@ pub const PAGE_DEV_DEEP: usize = 12;
 pub const PAGE_CLUTTER: usize = 13;
 pub const PAGE_EXPLORER: usize = 14;
 pub const PAGE_PREFS: usize = 15;
-const PAGE_COUNT: usize = 16;
+pub const PAGE_BACKUP: usize = 16;
+const PAGE_COUNT: usize = 17;
 
 pub struct SweepApp {
     theme: EayTheme,
@@ -376,6 +403,23 @@ pub struct SweepApp {
     dock_icon_set: bool,
     prefs: Preferences,
     notice_seen_at: Option<(u64, Instant)>,
+    backup_mode: BackupMode,
+    backup_compress: bool,
+    backup_active_target: Option<Uuid>,
+    backup_form_kind: view::backup::TargetFormKind,
+    backup_name: String,
+    backup_local_path: String,
+    backup_s3_endpoint: String,
+    backup_s3_region: String,
+    backup_s3_bucket: String,
+    backup_s3_prefix: String,
+    backup_s3_access_key: String,
+    backup_s3_secret_key: String,
+    backup_dav_url: String,
+    backup_dav_user: String,
+    backup_dav_pass: String,
+    backup_rclone_remote: String,
+    backup_rclone_path: String,
     /// Id of the last toast the user closed.
     dismissed_notice: u64,
 }
@@ -396,7 +440,7 @@ impl SweepApp {
         let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
         let explorer_dir = root.clone();
         let prefs = Preferences::load(prefs_file().as_deref());
-        let app = Self {
+        let mut app = Self {
             theme: brand_theme(true),
             dark_mode: true,
             root,
@@ -456,6 +500,23 @@ impl SweepApp {
             dock_icon_set: false,
             prefs,
             notice_seen_at: None,
+            backup_mode: BackupMode::Copy,
+            backup_compress: false,
+            backup_active_target: None,
+            backup_form_kind: view::backup::TargetFormKind::Local,
+            backup_name: String::new(),
+            backup_local_path: String::new(),
+            backup_s3_endpoint: String::new(),
+            backup_s3_region: "auto".into(),
+            backup_s3_bucket: String::new(),
+            backup_s3_prefix: "eay-sweep".into(),
+            backup_s3_access_key: String::new(),
+            backup_s3_secret_key: String::new(),
+            backup_dav_url: String::new(),
+            backup_dav_user: String::new(),
+            backup_dav_pass: String::new(),
+            backup_rclone_remote: String::new(),
+            backup_rclone_path: "eay-sweep".into(),
             dismissed_notice: 0,
         };
         app.worker
@@ -463,6 +524,11 @@ impl SweepApp {
         app.worker
             .init_rules(rules_file().as_deref(), home.as_deref());
         app.worker.init_index_cache(index_cache_file().as_deref());
+        app.worker.init_backup(
+            backup_targets_file().as_deref(),
+            backup_history_file().as_deref(),
+        );
+        app.backup_active_target = app.worker.backup_targets().first().map(|t| t.id);
         // Quietly check GitHub Releases for a newer version on startup (if enabled).
         if app.prefs.auto_check_updates {
             app.worker.check_for_updates(false);
@@ -861,6 +927,19 @@ impl EayApp for SweepApp {
                 }
             }
             FIELD_EXPLORER_SEARCH => self.explorer_query = text.to_string(),
+            FIELD_BACKUP_NAME => self.backup_name = text.to_string(),
+            FIELD_BACKUP_LOCAL_PATH => self.backup_local_path = text.to_string(),
+            FIELD_BACKUP_S3_ENDPOINT => self.backup_s3_endpoint = text.to_string(),
+            FIELD_BACKUP_S3_REGION => self.backup_s3_region = text.to_string(),
+            FIELD_BACKUP_S3_BUCKET => self.backup_s3_bucket = text.to_string(),
+            FIELD_BACKUP_S3_PREFIX => self.backup_s3_prefix = text.to_string(),
+            FIELD_BACKUP_S3_ACCESS_KEY => self.backup_s3_access_key = text.to_string(),
+            FIELD_BACKUP_S3_SECRET_KEY => self.backup_s3_secret_key = text.to_string(),
+            FIELD_BACKUP_DAV_URL => self.backup_dav_url = text.to_string(),
+            FIELD_BACKUP_DAV_USER => self.backup_dav_user = text.to_string(),
+            FIELD_BACKUP_DAV_PASS => self.backup_dav_pass = text.to_string(),
+            FIELD_BACKUP_RCLONE_REMOTE => self.backup_rclone_remote = text.to_string(),
+            FIELD_BACKUP_RCLONE_PATH => self.backup_rclone_path = text.to_string(),
             _ => {}
         }
     }
@@ -1382,6 +1461,156 @@ impl SweepApp {
                 }
             }
             ACT_UPDATE_DISMISS => self.worker.dismiss_update_banner(),
+            ACT_BACKUP_MODE_COPY => self.backup_mode = BackupMode::Copy,
+            ACT_BACKUP_MODE_OFFLOAD => self.backup_mode = BackupMode::Offload,
+            ACT_BACKUP_COMPRESS_TOGGLE => self.backup_compress = !self.backup_compress,
+            a if (ACT_BACKUP_KIND_BASE..ACT_BACKUP_KIND_BASE + 4).contains(&a) => {
+                if let Some(&k) = view::backup::TargetFormKind::ALL.get(index(ACT_BACKUP_KIND_BASE))
+                {
+                    self.backup_form_kind = k;
+                }
+            }
+            ACT_BACKUP_ADD_TARGET => {
+                let target = match self.backup_form_kind {
+                    view::backup::TargetFormKind::Local => {
+                        let p = self.backup_local_path.trim();
+                        if p.is_empty() {
+                            None
+                        } else {
+                            Some(BackupTarget::LocalFolder {
+                                path: PathBuf::from(p),
+                            })
+                        }
+                    }
+                    view::backup::TargetFormKind::S3 => {
+                        if self.backup_s3_endpoint.trim().is_empty()
+                            || self.backup_s3_bucket.trim().is_empty()
+                        {
+                            None
+                        } else {
+                            Some(BackupTarget::S3Compatible {
+                                endpoint: self.backup_s3_endpoint.trim().to_string(),
+                                region: self.backup_s3_region.trim().to_string(),
+                                bucket: self.backup_s3_bucket.trim().to_string(),
+                                prefix: self.backup_s3_prefix.trim().to_string(),
+                                access_key: self.backup_s3_access_key.trim().to_string(),
+                                secret_key: self.backup_s3_secret_key.trim().to_string(),
+                            })
+                        }
+                    }
+                    view::backup::TargetFormKind::WebDav => {
+                        if self.backup_dav_url.trim().is_empty() {
+                            None
+                        } else {
+                            Some(BackupTarget::WebDav {
+                                url: self.backup_dav_url.trim().to_string(),
+                                username: self.backup_dav_user.trim().to_string(),
+                                password: self.backup_dav_pass.clone(),
+                            })
+                        }
+                    }
+                    view::backup::TargetFormKind::Rclone => {
+                        if self.backup_rclone_remote.trim().is_empty() {
+                            None
+                        } else {
+                            Some(BackupTarget::Rclone {
+                                remote: self.backup_rclone_remote.trim().to_string(),
+                                path: self.backup_rclone_path.trim().to_string(),
+                            })
+                        }
+                    }
+                };
+                if let Some(target) = target {
+                    let name = if self.backup_name.trim().is_empty() {
+                        target.kind_label().to_string()
+                    } else {
+                        self.backup_name.trim().to_string()
+                    };
+                    let id = self.worker.add_backup_target(name, target);
+                    self.backup_active_target = Some(id);
+                    self.backup_name.clear();
+                    self.worker.notify(
+                        "Target added",
+                        "Backup target saved and selected.".into(),
+                        true,
+                    );
+                } else {
+                    self.worker.notify(
+                        "Missing fields",
+                        "Fill in the required destination details first.".into(),
+                        false,
+                    );
+                }
+            }
+            ACT_BACKUP_RUN_ROOT => {
+                if let Some(id) = self.backup_active_target {
+                    self.worker.start_backup(
+                        id,
+                        self.root.clone(),
+                        self.backup_mode,
+                        self.backup_compress,
+                    );
+                }
+            }
+            ACT_EXPLORER_BACKUP | ACT_EXPLORER_OFFLOAD => {
+                let mode = if action == ACT_EXPLORER_OFFLOAD {
+                    BackupMode::Offload
+                } else {
+                    BackupMode::Copy
+                };
+                if let Some(id) = self.backup_active_target {
+                    if let Some(entry) = self.explorer_selected_entry() {
+                        self.worker
+                            .start_backup(id, entry.path, mode, self.backup_compress);
+                    }
+                } else {
+                    self.page = PAGE_BACKUP;
+                    self.worker.notify(
+                        "Configure a target first",
+                        "Add a local drive, S3 bucket, WebDAV, or rclone remote.".into(),
+                        false,
+                    );
+                }
+            }
+            a if (ACT_BACKUP_SELECT_BASE..ACT_BACKUP_TEST_BASE).contains(&a) => {
+                if let Some(t) = self
+                    .worker
+                    .backup_targets()
+                    .get(index(ACT_BACKUP_SELECT_BASE))
+                {
+                    self.backup_active_target = Some(t.id);
+                }
+            }
+            a if (ACT_BACKUP_TEST_BASE..ACT_BACKUP_DELETE_BASE).contains(&a) => {
+                if let Some(t) = self
+                    .worker
+                    .backup_targets()
+                    .get(index(ACT_BACKUP_TEST_BASE))
+                {
+                    self.worker.test_backup_target(t.target.clone());
+                }
+            }
+            a if (ACT_BACKUP_DELETE_BASE..ACT_BACKUP_RESTORE_BASE).contains(&a) => {
+                if let Some(t) = self
+                    .worker
+                    .backup_targets()
+                    .get(index(ACT_BACKUP_DELETE_BASE))
+                {
+                    if self.backup_active_target == Some(t.id) {
+                        self.backup_active_target = None;
+                    }
+                    self.worker.remove_backup_target(t.id);
+                }
+            }
+            a if (ACT_BACKUP_RESTORE_BASE..ACT_BACKUP_RESTORE_BASE + 500).contains(&a) => {
+                if let Some(rec) = self
+                    .worker
+                    .backup_history()
+                    .get(index(ACT_BACKUP_RESTORE_BASE))
+                {
+                    self.worker.restore_backup(rec.id);
+                }
+            }
             ACT_PREF_NOTIFY_SCAN => {
                 self.prefs.notify_on_scan = !self.prefs.notify_on_scan;
                 self.worker
@@ -1773,6 +2002,14 @@ fn index_cache_file() -> Option<PathBuf> {
 
 fn prefs_file() -> Option<PathBuf> {
     history_file().map(|p| p.with_file_name("preferences.json"))
+}
+
+fn backup_targets_file() -> Option<PathBuf> {
+    history_file().map(|p| p.with_file_name("backup_targets.json"))
+}
+
+fn backup_history_file() -> Option<PathBuf> {
+    history_file().map(|p| p.with_file_name("backup_history.json"))
 }
 
 /// Worker key for the Windows Recycle Bin.

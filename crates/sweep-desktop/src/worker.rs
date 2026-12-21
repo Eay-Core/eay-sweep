@@ -1,3 +1,4 @@
+mod backup;
 mod dupes;
 mod extras;
 mod files;
@@ -5,6 +6,7 @@ mod history;
 mod index;
 mod updater;
 
+pub use backup::BackupJobState;
 pub use dupes::DupState;
 pub use extras::{AppsState, ClutterState, DeepState, PlanState, ReposState, SystemState};
 pub use files::FilesState;
@@ -98,6 +100,12 @@ struct Shared {
     update_dismissed: bool,
     notify_on_scan: bool,
     notify_on_clean: bool,
+    backup_targets_path: Option<PathBuf>,
+    backup_history_path: Option<PathBuf>,
+    backup_targets: Vec<sweep_domain::entities::backup::BackupTargetConfig>,
+    backup_history: Vec<sweep_domain::entities::backup::BackupRecord>,
+    backup_state: backup::BackupJobState,
+    rclone_remotes: Vec<String>,
     /// Executed cleanups, oldest first (mirrors the history file).
     records: Vec<CleanupRecord>,
     notice: Option<Notice>,

@@ -1,5 +1,6 @@
 pub mod action_plan;
 pub mod apps;
+pub mod backup;
 pub mod clutter;
 pub mod dev_deep;
 pub mod drives;

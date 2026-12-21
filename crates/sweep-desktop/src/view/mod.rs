@@ -1,4 +1,5 @@
 mod apps;
+pub mod backup;
 mod clutter;
 mod dev_deep;
 mod drives;
@@ -60,6 +61,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         (PAGE_RULES, _) => rules::view(app, arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_EXPLORER, _) => explorer::view(app, arena, t),
+        (PAGE_BACKUP, _) => backup::view(app, arena, t),
         (PAGE_PREFS, _) => prefs::view(app, arena, t),
         (PAGE_MAP, Some(r)) => map::view(r, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
@@ -454,6 +456,10 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
             "Explorer",
             "Fast storage-focused folder browser with size bars, search, and quick inspector actions.",
         ),
+        PAGE_BACKUP => (
+            "Cloud Backup",
+            "Back up or offload files to external drives, S3-compatible buckets (AWS/R2/MinIO/B2), WebDAV, or rclone remotes.",
+        ),
         PAGE_PREFS => (
             "Preferences",
             "Notification behavior, toast auto-dismiss timer, auto-updater, and appearance.",
@@ -596,6 +602,7 @@ fn sidebar(
             "Automate",
             [
                 item("AI Organize", PAGE_ORGANIZE, IconKind::Wand2),
+                item("Backup", PAGE_BACKUP, IconKind::CloudUpload),
                 item("Rules & MCP", PAGE_RULES, IconKind::Sliders),
                 item("Preferences", PAGE_PREFS, IconKind::Settings),
             ],

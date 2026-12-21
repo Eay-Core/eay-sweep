@@ -352,6 +352,8 @@ fn inspector_panel(
                 ),
                 Button("Copy path", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Copy, on_click: msg(ACT_EXPLORER_COPY_PATH)),
                 Button("Scan from here", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::Search, on_click: msg(ACT_EXPLORER_SCAN_HERE)),
+                Button("Backup to cloud", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::CloudUpload, on_click: msg(ACT_EXPLORER_BACKUP)),
+                Button("Offload (free space)", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Archive, on_click: msg(ACT_EXPLORER_OFFLOAD)),
                 Button("Move to Trash", variant: ButtonVariant::Danger, size: ControlSize::Sm, leading_icon: IconKind::Trash2, on_click: msg(ACT_EXPLORER_TRASH_OPEN)),
             ]),
         ])
