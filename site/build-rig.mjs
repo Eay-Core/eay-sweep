@@ -147,14 +147,18 @@ staticBack.push(solidSvg(railSlab(RAIL_Y_FRONT, RAIL_Z, 2.2), { tone: "hi" }));
 
 // Signal wire connecting the back right post down to the VAULT capsule
 staticBack.push(
-  wireSvg([118, -38, TOP_Z + 20], [108, 6, TOP_Z + 12], {
-    via: [
-      [126, -24, TOP_Z + 14],
-      [124, 6, TOP_Z + 12],
-    ],
-    tone: "mid",
-    size: 1.1,
-  })
+  wireSvg(
+    iso([120, -38, TOP_Z + 20], P),
+    iso([106, 7, TOP_Z + 12], P),
+    {
+      via: [
+        iso([128, -24, TOP_Z + 14], P),
+        iso([126, 7, TOP_Z + 10], P),
+      ],
+      tone: "mid",
+      size: 1.2,
+    }
+  )
 );
 
 // 4. Four physical sector trays (seated on deck)
