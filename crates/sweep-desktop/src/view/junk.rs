@@ -3,17 +3,18 @@ use super::kit;
 use super::{plural, rel, selection};
 use crate::*;
 use eayui_components::{
-    Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind, Item, ItemActions,
-    ItemContent, ItemFooter, ItemGroup, ItemMedia, ItemSize, ItemVariant, VirtualList, ui,
+    Badge, BadgeTone, Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind,
+    Item, ItemActions, ItemContent, ItemFooter, ItemGroup, ItemMedia, ItemSize, ItemVariant,
+    VirtualList, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::junk::JunkKind;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
-const ROW_H: f32 = 44.0;
+const ROW_H: f32 = 46.0;
 const ROW_GAP: f32 = 4.0;
-const LIST_MAX_H: f32 = 280.0;
+const LIST_MAX_H: f32 = 300.0;
 const SCROLL_GROUP_BASE: u64 = 10;
 
 /// Junk of one kind: indices into `report.junk`, total bytes and how many are selected.
@@ -131,8 +132,9 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
     let toggle = ui!(arena, t =>
         Button(
             if expanded { "Hide" } else { "Show folders" },
-            variant: ButtonVariant::Ghost,
+            variant: if expanded { ButtonVariant::Outline } else { ButtonVariant::Ghost },
             size: ControlSize::Sm,
+            leading_icon: if expanded { IconKind::ChevronDown } else { IconKind::ChevronRight },
             on_click: msg(ACT_GROUP_EXPAND_BASE + g.k as u64),
         )
     );
@@ -149,18 +151,65 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
             VirtualList(g.items.len(), ROW_H, list_h, SCROLL_GROUP_BASE + g.k as u64, |a: &mut UiArena, t: &EayTheme, i: usize| {
                 let idx = g.items[i];
                 let j = &r.junk[idx];
+                let checked = app.selected.contains(&j.path);
+                let rel_path = rel(r, &j.path);
+                let name = j
+                    .path
+                    .file_name()
+                    .map_or_else(|| rel_path.clone(), |n| n.to_string_lossy().into_owned());
+                let parent = j
+                    .path
+                    .parent()
+                    .map(|p| rel(r, p))
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| "this folder".into());
+                let row_bg = if checked { t.colors.elevated } else { t.colors.surface };
                 ui!(a, t =>
-                    Container(h: ROW_H, w_full, child: Checkbox(
-                        if app.selected.contains(&j.path) { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                        label: rel(r, &j.path),
-                        description: format_bytes(j.bytes),
-                        anim_id: idx as u64,
-                        on_click: msg(ACT_JUNK_BASE + idx as u64),
-                    ))
+                    Container(
+                        h: ROW_H,
+                        w_full,
+                        px: t.space.sm,
+                        rounded: t.radius.md,
+                        bg: row_bg,
+                        border: (1.0, t.colors.border),
+                        child: Row(h: ROW_H, w_full, gap: t.space.sm, items_center, children: [
+                            Checkbox(
+                                if checked { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                                anim_id: idx as u64,
+                                on_click: msg(ACT_JUNK_BASE + idx as u64),
+                            ),
+                            Icon(IconKind::Folder, size: 15.0, color: kind_color),
+                            Column(grow: 1.0, min_w: 0.0, gap: 1.0, children: [
+                                Text(name, size: t.type_scale.small, weight: Medium, no_wrap: true),
+                                Text(parent, size: t.type_scale.caption, color: t.colors.text_muted, no_wrap: true),
+                            ]),
+                            Badge(format_bytes(j.bytes), tone: BadgeTone::Neutral),
+                            Button(
+                                "",
+                                variant: ButtonVariant::Ghost,
+                                size: ControlSize::Sm,
+                                leading_icon: IconKind::ExternalLink,
+                                on_click: msg(ACT_REVEAL_JUNK_BASE + idx as u64),
+                            ),
+                        ])
+                    )
                 )
             }, row_gap: ROW_GAP)
         );
-        item = item.footer(ItemFooter::new(list).build(arena));
+        let drawer = ui!(arena, t =>
+            Column(w_full, gap: t.space.xs, children: [
+                Container(w_full, h: 1.0, bg: c.border),
+                Container(
+                    w_full,
+                    p: t.space.xs,
+                    rounded: t.radius.md,
+                    bg: c.canvas,
+                    border: (1.0, c.border),
+                    child: list,
+                ),
+            ])
+        );
+        item = item.footer(ItemFooter::new(drawer).build(arena));
     }
     item.build(arena, t)
 }

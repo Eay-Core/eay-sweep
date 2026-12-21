@@ -135,15 +135,13 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let status = std::process::Command::new("explorer")
+        // explorer.exe often exits with code 1 even on success when handing off to
+        // the existing shell window, so spawn without blocking on its exit code.
+        std::process::Command::new("explorer")
             .arg(format!("/select,{}", path.display()))
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("Could not reveal {}", path.display()))
-        }
+            .spawn()
+            .map_err(|e| format!("Could not reveal {}: {e}", path.display()))?;
+        Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

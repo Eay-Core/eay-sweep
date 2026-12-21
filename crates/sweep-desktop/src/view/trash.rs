@@ -83,9 +83,9 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 ])
             )
         }
-        RootState::Scanning { started, entries } => {
-            progress(arena, t, "Checking the Trash".into(), *entries, *started)
-        }
+        RootState::Scanning {
+            started, entries, ..
+        } => progress(arena, t, "Checking the Trash".into(), *entries, *started),
         RootState::Cleaning { started } => {
             progress(arena, t, "Emptying the Trash".into(), 0, *started)
         }

@@ -76,11 +76,49 @@ jobs:
           path: eay-sweep
       - uses: ./eay-sweep/.github/actions/setup
 
-      - name: Package macOS app
+      - name: Package macOS app (signed & notarized)
         if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
-          ./scripts/bundle-macos.sh
-          ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            KEYCHAIN="$RUNNER_TEMP/eay-signing.keychain-db"
+            CERT="$RUNNER_TEMP/eay-cert.p12"
+            KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+            KC_PASS=$(openssl rand -hex 16)
+            trap 'rm -f "$CERT" "$KEY_PATH"; security delete-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
+
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT"
+            security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+            security import "$CERT" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN"
+            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+            SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" ./scripts/bundle-macos.sh
+            ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
+
+            if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+              printf '%s' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+              xcrun notarytool submit "$ASSET.zip" \
+                --key "$KEY_PATH" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              xcrun stapler staple target/release/eay-sweep.app
+              rm -f "$ASSET.zip"
+              ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
+            fi
+          else
+            ./scripts/bundle-macos.sh
+            ditto -c -k --keepParent target/release/eay-sweep.app "$ASSET.zip"
+          fi
 
       - name: Package Windows exe and installer
         if: runner.os == 'Windows'
@@ -150,7 +188,7 @@ jobs:
 
           Check a download against \`SHA256SUMS.txt\` with \`shasum -a 256 -c SHA256SUMS.txt --ignore-missing\`.
 
-          The macOS app is ad-hoc signed and not notarized. The first time, open it with right-click > Open, or run \`xattr -dr com.apple.quarantine eay-sweep.app\`. Windows SmartScreen may also warn because the exe is unsigned.
+          The macOS app is Developer ID signed and notarized with Apple. Windows SmartScreen may warn because the exe is unsigned.
           NOTES
           cat ../notes.md
 

@@ -313,7 +313,7 @@ fn archive_single_entry(source: &Path, dest: &Path) -> Result<(), String> {
 fn summarize_top_level(folder: &Path) -> Result<String, String> {
     let rd = fs::read_dir(folder).map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
-    for entry in rd.flatten().take(120) {
+    for entry in rd.flatten().take(80) {
         let p = entry.path();
         let Ok(meta) = entry.metadata() else {
             continue;
@@ -359,10 +359,36 @@ fn parse_local_http_url(url: &str) -> Result<(String, u16, String), String> {
 }
 
 fn http_post_json(host: &str, port: u16, path: &str, body: &str) -> Result<String, String> {
+    // Retry once on transient gateway errors (502/503/504).
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match http_post_json_once(host, port, path, body) {
+            Ok(resp) => return Ok(resp),
+            Err((retryable, err)) => {
+                last_err = err;
+                if !retryable || attempt == 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(450));
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn http_post_json_once(
+    host: &str,
+    port: u16,
+    path: &str,
+    body: &str,
+) -> Result<String, (bool, String)> {
     let mut stream = TcpStream::connect((host, port)).map_err(|e| {
-        format!("Could not reach eay-core at http://{host}:{port} ({e}). Use Smart Local Rules or start eay-core.")
+        (
+            false,
+            format!("Could not reach eay-core at http://{host}:{port} ({e}). Use Smart Local Rules or start eay-core."),
+        )
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
     let req = format!(
@@ -371,24 +397,86 @@ fn http_post_json(host: &str, port: u16, path: &str, body: &str) -> Result<Strin
     );
     stream
         .write_all(req.as_bytes())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| (true, e.to_string()))?;
     let mut raw = String::new();
-    stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| (true, e.to_string()))?;
     let (headers, resp_body) = raw
         .split_once("\r\n\r\n")
-        .ok_or_else(|| "Invalid HTTP response from eay-core".to_string())?;
-    if !headers.lines().next().unwrap_or("").contains(" 200") {
-        return Err(format!(
-            "eay-core returned error: {}",
-            headers.lines().next().unwrap_or("unknown")
-        ));
+        .ok_or_else(|| (false, "Invalid HTTP response from eay-core".to_string()))?;
+    let decoded = if headers
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(resp_body)
+    } else {
+        resp_body.to_string()
+    };
+    let status_line = headers.lines().next().unwrap_or("unknown");
+    if !status_line.contains(" 200") {
+        let retryable = status_line.contains(" 502")
+            || status_line.contains(" 503")
+            || status_line.contains(" 504");
+        let detail = extract_error_detail(&decoded);
+        let msg = if detail.is_empty() {
+            format!("eay-core returned {status_line}. Try again or use Smart Local Rules.")
+        } else {
+            format!("eay-core returned {status_line}: {detail}")
+        };
+        return Err((retryable, msg));
     }
-    Ok(resp_body.to_string())
+    Ok(decoded)
+}
+
+fn decode_chunked(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some((size_line, after)) = rest.split_once("\r\n") {
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(hex, 16) else {
+            return body.to_string();
+        };
+        if len == 0 || after.len() < len {
+            break;
+        }
+        out.push_str(&after[..len]);
+        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+    }
+    if out.is_empty() {
+        body.to_string()
+    } else {
+        out
+    }
+}
+
+fn extract_error_detail(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(msg) = v
+            .pointer("/error/message")
+            .or_else(|| v.get("message"))
+            .or_else(|| v.get("error"))
+            .and_then(|m| m.as_str())
+    {
+        return msg.chars().take(180).collect();
+    }
+    body.trim().chars().take(180).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_chunked_and_extracts_error_detail() {
+        let chunked = "7\r\n{\"ok\":1\r\n1\r\n}\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked(chunked), "{\"ok\":1}");
+        let err_json = r#"{"error":{"message":"upstream provider overloaded"}}"#;
+        assert_eq!(
+            extract_error_detail(err_json),
+            "upstream provider overloaded"
+        );
+    }
 
     #[test]
     fn drafts_local_organize_plan_by_category() {

@@ -33,11 +33,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature. shortcut: privacy grants are tied to the signature, so macOS may ask
-# again after a rebuild; sign with a Developer ID once the app is distributed.
-# Ad-hoc by default. macOS ties a Full Disk Access grant to the signature, and an ad-hoc
-# signature changes on every build; sign with a real identity to keep the grant, e.g.
-#   SIGN_IDENTITY="Apple Development: Name (TEAMID)" ./scripts/bundle-macos.sh
-# (list them with: security find-identity -v -p codesigning)
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
+# Ad-hoc by default for local dev. Pass SIGN_IDENTITY (e.g. "Developer ID Application: ...")
+# to sign with hardened runtime and a secure timestamp (required for Apple notarization
+# and keeping Full Disk Access grants stable across updates).
+identity="${SIGN_IDENTITY:--}"
+if [ "$identity" != "-" ]; then
+  codesign --force --deep --options runtime --timestamp --sign "$identity" "$app"
+  codesign --verify --strict --verbose=2 "$app"
+else
+  codesign --force --sign "-" "$app"
+fi
 echo "$app"

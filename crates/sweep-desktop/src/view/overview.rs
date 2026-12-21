@@ -29,14 +29,20 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
     let avail =
         (arena.viewport_width - super::SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg).max(320.0);
     let wide = avail >= 900.0;
-    let map_card_w = if wide { avail * 0.6 } else { avail };
+    let map_card_w = if wide { avail * 0.62 } else { avail };
+    let treemap_h = (arena.viewport_height * 0.44).clamp(320.0, 520.0);
+    let list_rows = if arena.viewport_height >= 920.0 {
+        12
+    } else {
+        LIST_ROWS
+    };
 
     let stats = stats(r, arena, t);
-    let treemap = treemap(r, map_card_w, arena, t);
-    let list = biggest(r, arena, t);
+    let treemap = treemap(r, map_card_w, treemap_h, arena, t);
+    let list = biggest(r, list_rows, arena, t);
     let body = if wide {
         ui!(arena, t =>
-            Row(w_full, gap: t.space.md, items_start, children: [
+            Row(w_full, gap: t.space.md, items_stretch, children: [
                 Container(w: map_card_w, child: treemap),
                 Container(grow: 1.0, basis: 0.0, min_w: 0.0, child: list),
             ])
@@ -136,7 +142,7 @@ fn stats(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     )
 }
 
-fn treemap(r: &ScanReport, card_w: f32, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+fn treemap(r: &ScanReport, card_w: f32, map_h: f32, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let map_w = card_w - 2.0 * CARD_PAD;
     let c = &t.colors;
     let is_library = |p: &std::path::Path| p.file_name().is_some_and(|n| n == "Library");
@@ -176,7 +182,7 @@ fn treemap(r: &ScanReport, card_w: f32, arena: &mut UiArena, t: &EayTheme) -> No
         .collect();
     let body = ui!(arena, t =>
         Column(w_full, gap: t.space.sm, children: [
-            TreemapCanvas(&cells, map_w, 320.0),
+            TreemapCanvas(&cells, map_w, map_h),
             if has_library {
                 // Fixed width: otherwise the wrapped text is measured narrow and stretches the card.
                 Container(w: map_w, child: Text(
@@ -198,11 +204,11 @@ fn treemap(r: &ScanReport, card_w: f32, arena: &mut UiArena, t: &EayTheme) -> No
 }
 
 /// Largest children as clickable rows; folders drill in.
-fn biggest(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+fn biggest(r: &ScanReport, limit: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let total = r.total_bytes.max(1) as f32;
     let mut rows = Vec::new();
-    for (i, s) in r.children.iter().take(LIST_ROWS).enumerate() {
+    for (i, s) in r.children.iter().take(limit).enumerate() {
         // Big files are in largest_files; anything else at this level is a folder.
         let is_file = r.largest_files.iter().any(|f| f.path == s.path);
         let name = rel(r, &s.path);
@@ -234,7 +240,7 @@ fn biggest(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         "Biggest items",
         &format!(
             "Top {} of {}",
-            LIST_ROWS.min(r.children.len()),
+            limit.min(r.children.len()),
             plural(r.children.len() as u64, "item")
         ),
         Some(all),
@@ -285,6 +291,7 @@ fn breakdown(
         FileChartMode::Radial => ChartKind::Radial,
         FileChartMode::Bar => ChartKind::Bar,
     };
+    let chart_h = (arena.viewport_height * 0.30).clamp(260.0, 380.0);
     let types_body = if type_points.is_empty() {
         kit::empty(
             arena,
@@ -300,7 +307,7 @@ fn breakdown(
             .value_suffix(" MB")
             .show_legend(!matches!(app.chart_mode, FileChartMode::Bar))
             .legend_bottom(true)
-            .size(inner.max(240.0), 270.0)
+            .size(inner.max(240.0), chart_h)
             .framed(false);
         if matches!(app.chart_mode, FileChartMode::Donut | FileChartMode::Radial) {
             chart = chart.center_metric(total_label.as_str(), "On disk");
@@ -366,7 +373,7 @@ fn breakdown(
             .kind(ChartKind::Bar)
             .show_values(true)
             .show_grid(true)
-            .size(inner.max(240.0), 230.0)
+            .size(inner.max(240.0), (chart_h - 40.0).max(220.0))
             .framed(false)
             .build(arena, t);
         ui!(arena, t =>
@@ -389,7 +396,7 @@ fn breakdown(
 
     if wide {
         ui!(arena, t =>
-            Row(w_full, gap: t.space.md, items_start, children: [
+            Row(w_full, gap: t.space.md, items_stretch, children: [
                 Container(grow: 1.0, basis: 0.0, min_w: 0.0, child: types),
                 Container(grow: 1.0, basis: 0.0, min_w: 0.0, child: langs),
             ])

@@ -2,11 +2,13 @@
 // No console window behind the app in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod prefs;
 mod view;
 mod worker;
 
 use eayui_core::app::{EayApp, run_app};
 use eayui_core::{ActionId, ColorRole, EayTheme, NodeId, Rgba, UiArena};
+use prefs::{Preferences, TOAST_DURATION_CHOICES};
 
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/eay-sweep-mark-256.png");
@@ -129,6 +131,10 @@ pub const ACT_UPDATE_DOWNLOAD: ActionId = 941;
 pub const ACT_UPDATE_INSTALL: ActionId = 942;
 pub const ACT_UPDATE_OPEN_URL: ActionId = 943;
 pub const ACT_UPDATE_DISMISS: ActionId = 944;
+pub const ACT_PREF_NOTIFY_SCAN: ActionId = 950;
+pub const ACT_PREF_NOTIFY_CLEAN: ActionId = 951;
+pub const ACT_PREF_AUTO_UPDATE: ActionId = 952;
+pub const ACT_PREF_TOAST_BASE: ActionId = 955;
 
 pub const FIELD_PALETTE: u64 = 1;
 pub const FIELD_REPO_SEARCH: u64 = 2;
@@ -271,6 +277,7 @@ pub const ACT_REVEAL_LARGEST_BASE: ActionId = 11_000_000;
 pub const ACT_REVEAL_REPO_BASE: ActionId = 11_100_000;
 pub const ACT_REVEAL_APP_BASE: ActionId = 11_200_000;
 pub const ACT_REVEAL_CLUTTER_BASE: ActionId = 11_300_000;
+pub const ACT_REVEAL_JUNK_BASE: ActionId = 11_400_000;
 pub const ACT_EXPLORER_ROW_BASE: ActionId = 12_000_000;
 pub const ACT_EXPLORER_CRUMB_BASE: ActionId = 12_200_000;
 pub const ACT_PALETTE_FILE_BASE: ActionId = 12_400_000;
@@ -309,7 +316,8 @@ pub const PAGE_SYSTEM: usize = 11;
 pub const PAGE_DEV_DEEP: usize = 12;
 pub const PAGE_CLUTTER: usize = 13;
 pub const PAGE_EXPLORER: usize = 14;
-const PAGE_COUNT: usize = 15;
+pub const PAGE_PREFS: usize = 15;
+const PAGE_COUNT: usize = 16;
 
 pub struct SweepApp {
     theme: EayTheme,
@@ -366,6 +374,8 @@ pub struct SweepApp {
     explorer_selected: Option<PathBuf>,
     explorer_confirm_open: bool,
     dock_icon_set: bool,
+    prefs: Preferences,
+    notice_seen_at: Option<(u64, Instant)>,
     /// Id of the last toast the user closed.
     dismissed_notice: u64,
 }
@@ -385,6 +395,7 @@ impl SweepApp {
         roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
         let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
         let explorer_dir = root.clone();
+        let prefs = Preferences::load(prefs_file().as_deref());
         let app = Self {
             theme: brand_theme(true),
             dark_mode: true,
@@ -443,13 +454,19 @@ impl SweepApp {
             explorer_selected: None,
             explorer_confirm_open: false,
             dock_icon_set: false,
+            prefs,
+            notice_seen_at: None,
             dismissed_notice: 0,
         };
         app.worker
+            .set_notification_prefs(app.prefs.notify_on_scan, app.prefs.notify_on_clean);
+        app.worker
             .init_rules(rules_file().as_deref(), home.as_deref());
         app.worker.init_index_cache(index_cache_file().as_deref());
-        // Quietly check GitHub Releases for a newer version on startup.
-        app.worker.check_for_updates(false);
+        // Quietly check GitHub Releases for a newer version on startup (if enabled).
+        if app.prefs.auto_check_updates {
+            app.worker.check_for_updates(false);
+        }
         // An explicit folder argument means "scan this now".
         if arg.is_some() {
             app.worker.scan(app.root.clone());
@@ -871,6 +888,27 @@ impl EayApp for SweepApp {
         if !self.dock_icon_set {
             self.dock_icon_set = true;
             set_macos_dock_icon();
+        }
+        // Auto-dismiss toast notifications after the configured delay.
+        if let Some(n) = self
+            .worker
+            .notice()
+            .filter(|n| n.id > self.dismissed_notice)
+        {
+            let now = Instant::now();
+            match self.notice_seen_at {
+                Some((seen_id, seen_at)) if seen_id == n.id => {
+                    if self.prefs.toast_secs > 0
+                        && now.duration_since(seen_at) >= Duration::from_secs(self.prefs.toast_secs)
+                    {
+                        self.dismissed_notice = n.id;
+                        self.notice_seen_at = None;
+                    }
+                }
+                _ => {
+                    self.notice_seen_at = Some((n.id, now));
+                }
+            }
         }
         if self.rule_auto_check {
             let due = self
@@ -1344,6 +1382,28 @@ impl SweepApp {
                 }
             }
             ACT_UPDATE_DISMISS => self.worker.dismiss_update_banner(),
+            ACT_PREF_NOTIFY_SCAN => {
+                self.prefs.notify_on_scan = !self.prefs.notify_on_scan;
+                self.worker
+                    .set_notification_prefs(self.prefs.notify_on_scan, self.prefs.notify_on_clean);
+                self.prefs.save(prefs_file().as_deref());
+            }
+            ACT_PREF_NOTIFY_CLEAN => {
+                self.prefs.notify_on_clean = !self.prefs.notify_on_clean;
+                self.worker
+                    .set_notification_prefs(self.prefs.notify_on_scan, self.prefs.notify_on_clean);
+                self.prefs.save(prefs_file().as_deref());
+            }
+            ACT_PREF_AUTO_UPDATE => {
+                self.prefs.auto_check_updates = !self.prefs.auto_check_updates;
+                self.prefs.save(prefs_file().as_deref());
+            }
+            a if (ACT_PREF_TOAST_BASE..ACT_PREF_TOAST_BASE + 4).contains(&a) => {
+                if let Some(&secs) = TOAST_DURATION_CHOICES.get(index(ACT_PREF_TOAST_BASE)) {
+                    self.prefs.toast_secs = secs;
+                    self.prefs.save(prefs_file().as_deref());
+                }
+            }
             ACT_CANCEL_ALL_JOBS => {
                 self.worker.cancel_all();
                 self.worker.notify(
@@ -1510,6 +1570,19 @@ impl SweepApp {
             a if a >= ACT_EXPLORER_ROW_BASE => {
                 if let Some(entry) = self.explorer_entries().get(index(ACT_EXPLORER_ROW_BASE)) {
                     self.explorer_selected = Some(entry.path.clone());
+                }
+            }
+            a if a >= ACT_REVEAL_JUNK_BASE => {
+                if let Some(path) = self
+                    .with_report(|r| {
+                        r.junk
+                            .get(index(ACT_REVEAL_JUNK_BASE))
+                            .map(|j| j.path.clone())
+                    })
+                    .flatten()
+                    && let Err(e) = reveal_in_file_manager(&path)
+                {
+                    self.worker.notify("Could not reveal", e, false);
                 }
             }
             a if a >= ACT_REVEAL_CLUTTER_BASE => {
@@ -1698,6 +1771,10 @@ fn index_cache_file() -> Option<PathBuf> {
     history_file().map(|p| p.with_file_name("file_index.json"))
 }
 
+fn prefs_file() -> Option<PathBuf> {
+    history_file().map(|p| p.with_file_name("preferences.json"))
+}
+
 /// Worker key for the Windows Recycle Bin.
 pub const RECYCLE_BIN: &str = "Recycle Bin";
 
@@ -1724,21 +1801,35 @@ fn open_full_disk_access_settings() {
         .spawn();
 }
 
-/// Opens a file or folder with the OS default handler.
+/// Opens a file, folder, or URL with the OS default handler.
 fn open_path(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(path).status();
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .status();
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(path).status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("open exited with {s}")),
-        Err(e) => Err(e.to_string()),
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
@@ -1749,7 +1840,13 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("pbcopy");
     #[cfg(target_os = "windows")]
-    let mut cmd = Command::new("clip");
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new("clip");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
         let mut c = Command::new("xclip");

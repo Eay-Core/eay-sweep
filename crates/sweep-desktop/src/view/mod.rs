@@ -12,6 +12,7 @@ mod kit;
 mod map;
 mod organize;
 mod overview;
+mod prefs;
 mod repos;
 mod rules;
 mod system;
@@ -20,14 +21,14 @@ mod trash;
 use crate::worker::{DupState, RootState};
 use crate::*;
 use eayui_components::{
-    AlertBanner, AlertDialog, Badge, BadgeTone, BentoGrid, BentoItem, BorderBeam, Breadcrumb,
-    BreadcrumbItem, Button, ButtonVariant, CommandItem, ControlSize, Icon, IconKind, Image,
-    ImageShape, LoadingDots, PulseRings, RollingNumber, Sidebar, SidebarGroup, SidebarItem,
-    Spinner, Status, StatusKind, TextInput, Toast, ToastTone, filter_commands, ui,
+    AlertBanner, AlertDialog, Badge, BadgeTone, BorderBeam, Breadcrumb, BreadcrumbItem, Button,
+    ButtonVariant, CommandItem, ControlSize, Icon, IconKind, Image, ImageShape, LoadingDots,
+    PulseRings, RollingNumber, Sidebar, SidebarGroup, SidebarItem, Status, StatusKind, TextInput,
+    Toast, ToastTone, filter_commands, ui,
 };
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../../../assets/eay-sweep-mark-256.png");
-use eayui_core::{EayTheme, FontWeight, Gradient, NodeId, Responsive, UiArena, div};
+use eayui_core::{EayTheme, FontWeight, Gradient, NodeId, UiArena, div};
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
@@ -59,6 +60,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         (PAGE_RULES, _) => rules::view(app, arena, t),
         (PAGE_TRASH, _) => trash::view(app, arena, t),
         (PAGE_EXPLORER, _) => explorer::view(app, arena, t),
+        (PAGE_PREFS, _) => prefs::view(app, arena, t),
         (PAGE_MAP, Some(r)) => map::view(r, arena, t),
         (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
         (PAGE_FILES, Some(r)) => files::view(app, r, arena, t),
@@ -158,35 +160,53 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let toast = app.worker.notice().filter(|n| n.id > app.dismissed_notice);
     let ambient_a = div()
         .absolute()
-        .inset(Some(-160.0), Some(-120.0), None, None)
-        .w(680.0)
-        .h(680.0)
+        .inset(Some(-220.0), Some(-160.0), None, None)
+        .w(860.0)
+        .h(860.0)
         .bg_gradient(Gradient::radial_stops(
             [0.5, 0.5],
             0.5,
             &[
-                c.accent
-                    .with_alpha(if app.dark_mode { 0.085 } else { 0.07 }),
+                c.accent.with_alpha(if app.dark_mode { 0.14 } else { 0.10 }),
                 c.accent.with_alpha(0.0),
             ],
         ))
         .build(arena);
     let ambient_b = div()
         .absolute()
-        .inset(None, None, Some(-200.0), Some(120.0))
-        .w(620.0)
-        .h(620.0)
+        .inset(None, None, Some(-220.0), Some(80.0))
+        .w(780.0)
+        .h(780.0)
         .bg_gradient(Gradient::radial_stops(
             [0.5, 0.5],
             0.5,
             &[
-                c.info.with_alpha(if app.dark_mode { 0.055 } else { 0.045 }),
+                c.info.with_alpha(if app.dark_mode { 0.12 } else { 0.08 }),
                 c.info.with_alpha(0.0),
             ],
         ))
         .build(arena);
+    let canvas_bg = if app.dark_mode {
+        Gradient::linear(
+            135.0,
+            eayui_core::Rgba::hex(0x0A0B10),
+            eayui_core::Rgba::hex(0x11151E),
+        )
+    } else {
+        Gradient::linear(
+            135.0,
+            eayui_core::Rgba::hex(0xF6F7FB),
+            eayui_core::Rgba::hex(0xECEFF6),
+        )
+    };
+    let canvas_mesh = div()
+        .absolute()
+        .inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .bg_gradient(canvas_bg)
+        .build(arena);
     ui!(arena, t =>
         Row(w_full, h_full, bg: c.canvas, clip, children: [
+            canvas_mesh,
             ambient_a,
             ambient_b,
             // The sidebar is a free-height card; a stretching row makes it fill the window.
@@ -203,13 +223,20 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 ]),
             ]),
             if let Some(n) = toast {
-                Container(absolute, inset: (None, Some(t.space.lg), Some(t.space.lg), None), z_index: 300, child: Toast(
-                    n.title,
-                    n.text,
-                    tone: if n.ok { ToastTone::Success } else { ToastTone::Warning },
-                    on_dismiss: msg(ACT_TOAST_DISMISS),
-                    width: 360.0,
-                ))
+                Container(
+                    absolute,
+                    inset: (None, Some(t.space.lg), Some(t.space.lg), None),
+                    z_index: 300,
+                    rounded: t.radius.md,
+                    bg: c.surface,
+                    child: Toast(
+                        n.title,
+                        n.text,
+                        tone: if n.ok { ToastTone::Success } else { ToastTone::Warning },
+                        on_dismiss: msg(ACT_TOAST_DISMISS),
+                        width: 360.0,
+                    ),
+                )
             }
             if app.palette_open {
                 global_search_modal(app, arena, t)
@@ -427,6 +454,10 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
             "Explorer",
             "Fast storage-focused folder browser with size bars, search, and quick inspector actions.",
         ),
+        PAGE_PREFS => (
+            "Preferences",
+            "Notification behavior, toast auto-dismiss timer, auto-updater, and appearance.",
+        ),
         PAGE_REPOS => (
             "Git repos",
             "Clean build artifacts from dormant repositories without touching source code or .git.",
@@ -566,6 +597,7 @@ fn sidebar(
             [
                 item("AI Organize", PAGE_ORGANIZE, IconKind::Wand2),
                 item("Rules & MCP", PAGE_RULES, IconKind::Sliders),
+                item("Preferences", PAGE_PREFS, IconKind::Settings),
             ],
         ),
         SidebarGroup::new("Drives", drives),
@@ -1018,9 +1050,11 @@ fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> Nod
 fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let folder = root_label(&app.root);
     match state {
-        RootState::Scanning { started, entries } => {
-            scan_bento(arena, t, &app.root, *entries, *started)
-        }
+        RootState::Scanning {
+            started,
+            entries,
+            stats,
+        } => scan_bento(arena, t, &app.root, *entries, *started, *stats),
         RootState::Cleaning { started } => {
             let body = progress(arena, t, "Moving items to Trash".to_string(), 0, *started);
             kit::panel(
@@ -1063,126 +1097,169 @@ fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTh
     }
 }
 
-/// High-impact GPU Bento cockpit shown during live disk scans:
-/// big rolling entry counter, live throughput (entries/sec), elapsed timer, and pulsing dots.
+/// Symmetrical GPU scan cockpit shown during live disk scans:
+/// centered hero card with `BorderBeam` + balanced 4-column speed & elapsed telemetry row.
 fn scan_bento(
     arena: &mut UiArena,
     t: &EayTheme,
     root: &Path,
     entries: u64,
     started: std::time::Instant,
+    stats: crate::worker::ScanStats,
 ) -> NodeId {
     let c = &t.colors;
     let elapsed_s = started.elapsed().as_secs_f64();
-    let rate = (entries as f64 / elapsed_s.max(0.25)).round();
 
     let big_count = RollingNumber::new(0x5CA0_0001, entries as f64)
-        .size(54.0)
+        .size(56.0)
         .color(c.accent)
         .weight(FontWeight::Bold)
         .roll_in(true)
         .build(arena, t);
-    let big_rate = RollingNumber::new(0x5CA0_0002, rate)
-        .size(34.0)
+    let current_val = RollingNumber::new(0x5CA0_0002, stats.current_rate.round())
+        .size(30.0)
         .color(c.text)
         .weight(FontWeight::Bold)
         .build(arena, t);
-    let big_elapsed = RollingNumber::new(0x5CA0_0003, elapsed_s.floor())
-        .size(34.0)
+    let peak_val = RollingNumber::new(0x5CA0_0004, stats.peak_rate.round())
+        .size(30.0)
+        .color(c.accent)
+        .weight(FontWeight::Bold)
+        .build(arena, t);
+    let avg_val = RollingNumber::new(0x5CA0_0005, stats.avg_rate.round())
+        .size(30.0)
+        .color(c.text)
+        .weight(FontWeight::Bold)
+        .build(arena, t);
+    let elapsed_val = RollingNumber::new(0x5CA0_0003, elapsed_s.floor())
+        .size(30.0)
         .color(c.text)
         .weight(FontWeight::Bold)
         .suffix("s")
         .build(arena, t);
 
     let live_status = Status::new("Scanning live", StatusKind::Building).build(arena, t);
-    let dots = LoadingDots::new()
-        .count(5)
-        .size(7.0)
-        .color(c.accent)
-        .build(arena, t);
     let logo = Image::memory(BRAND_LOGO_PNG.to_vec())
-        .size(28.0, 28.0)
+        .size(26.0, 26.0)
         .shape(ImageShape::Rounded)
         .bordered(false)
+        .build(arena, t);
+    let beacon = PulseRings::new(logo)
+        .size(44.0)
+        .color(c.accent)
+        .build(arena, t);
+    let dots = LoadingDots::new()
+        .count(5)
+        .size(6.0)
+        .color(c.accent)
         .build(arena, t);
     let root_text = root.display().to_string();
 
     let hero_inner = ui!(arena, t =>
-        Column(w_full, h_full, justify_between, gap: t.space.sm, children: [
-            Row(w_full, justify_between, items_center, wrap, gap: t.space.sm, children: [
-                Row(gap: t.space.sm, items_center, children: [logo, live_status, dots]),
+        Column(w_full, gap: t.space.md, items_center, children: [
+            Row(w_full, justify_between, items_center, gap: t.space.sm, children: [
+                Row(gap: t.space.sm, items_center, children: [live_status, dots]),
                 Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: msg(ACT_CANCEL_SCAN)),
             ]),
-            Column(gap: 2.0, children: [
-                Text("ENTRIES INDEXED", size: t.type_scale.caption, color: c.text_muted),
+            Column(w_full, gap: t.space.xs, items_center, children: [
+                beacon,
+                Text("ENTRIES SCANNED", size: t.type_scale.caption, color: c.text_muted),
                 big_count,
-            ]),
-            Row(w_full, justify_between, items_center, wrap, gap: t.space.xs, children: [
                 Text(root_text, size: t.type_scale.caption, family: Mono, color: c.text_secondary, no_wrap: true),
-                Text("Read-only parallel scan · nothing changes", size: t.type_scale.caption, color: c.text_muted),
+            ]),
+            Row(w_full, justify_center, items_center, gap: t.space.md, wrap, children: [
+                Text("Read-only parallel scan", size: t.type_scale.caption, color: c.text_muted),
+                Text("·", size: t.type_scale.caption, color: c.text_muted),
+                Text("jwalk + rayon multi-core", size: t.type_scale.caption, family: Mono, color: c.text_muted),
+                Text("·", size: t.type_scale.caption, color: c.text_muted),
+                Text("Nothing is modified", size: t.type_scale.caption, color: c.text_muted),
             ]),
         ])
     );
-    let hero_tile = BorderBeam::new(hero_inner)
-        .width(1.8)
-        .period_secs(3.4)
+    let hero_card = BorderBeam::new(hero_inner)
+        .width(1.6)
+        .period_secs(3.6)
         .colors(c.info, c.accent)
         .padding(t.space.lg)
         .build(arena, t);
 
-    let rate_tile = ui!(arena, t =>
-        Container(
-            w_full,
-            h_full,
-            p: t.space.lg,
-            rounded: t.radius.lg,
-            bg: c.surface,
-            border: (1.0, c.border),
-            child: Column(w_full, h_full, justify_between, children: [
-                Row(gap: t.space.xs, items_center, children: [
-                    Icon(IconKind::Zap, size: 15.0, color: c.accent),
-                    Text("Throughput", size: t.type_scale.small, weight: SemiBold),
-                ]),
-                Column(gap: 2.0, children: [
-                    big_rate,
-                    Text("entries / sec", size: t.type_scale.caption, color: c.text_muted),
-                ]),
-                Text("jwalk + rayon multi-core", size: t.type_scale.caption, family: Mono, color: c.text_secondary),
-            ])
+    let metric_card = |icon: IconKind,
+                       icon_color,
+                       title: &'static str,
+                       big: NodeId,
+                       unit: &'static str,
+                       foot: &'static str,
+                       arena: &mut UiArena| {
+        ui!(arena, t =>
+            Container(
+                grow: 1.0,
+                basis: 0.0,
+                min_w: 170.0,
+                h: 132.0,
+                p: t.space.md,
+                rounded: t.radius.lg,
+                bg: c.surface,
+                border: (1.0, c.border),
+                child: Column(w_full, h_full, justify_between, children: [
+                    Row(gap: t.space.xs, items_center, children: [
+                        Icon(icon, size: 14.0, color: icon_color),
+                        Text(title, size: t.type_scale.caption, weight: SemiBold, color: c.text_secondary),
+                    ]),
+                    Column(gap: 2.0, children: [
+                        big,
+                        Text(unit, size: t.type_scale.caption, color: c.text_muted),
+                    ]),
+                    Text(foot, size: t.type_scale.caption, color: c.text_muted),
+                ])
+            )
         )
+    };
+
+    let m_cur = metric_card(
+        IconKind::Activity,
+        c.info,
+        "Current speed",
+        current_val,
+        "entries / sec",
+        "Rolling window",
+        arena,
+    );
+    let m_peak = metric_card(
+        IconKind::Zap,
+        c.accent,
+        "Peak speed",
+        peak_val,
+        "entries / sec",
+        "Highest observed",
+        arena,
+    );
+    let m_avg = metric_card(
+        IconKind::Gauge,
+        c.text_secondary,
+        "Average speed",
+        avg_val,
+        "entries / sec",
+        "Since scan start",
+        arena,
+    );
+    let m_time = metric_card(
+        IconKind::Clock,
+        c.text_secondary,
+        "Elapsed",
+        elapsed_val,
+        "seconds",
+        "Background worker",
+        arena,
     );
 
-    let time_tile = ui!(arena, t =>
+    let safety_strip = ui!(arena, t =>
         Container(
             w_full,
-            h_full,
-            p: t.space.lg,
-            rounded: t.radius.lg,
-            bg: c.surface,
-            border: (1.0, c.border),
-            child: Column(w_full, h_full, justify_between, children: [
-                Row(gap: t.space.xs, items_center, children: [
-                    Spinner(),
-                    Text("Elapsed", size: t.type_scale.small, weight: SemiBold),
-                ]),
-                Column(gap: 2.0, children: [
-                    big_elapsed,
-                    Text("background worker active", size: t.type_scale.caption, color: c.text_muted),
-                ]),
-                Text("Switch pages or folders anytime", size: t.type_scale.caption, color: c.text_secondary),
-            ])
-        )
-    );
-
-    let safety_tile = ui!(arena, t =>
-        Container(
-            w_full,
-            h_full,
             p: t.space.md,
             rounded: t.radius.lg,
             bg: c.elevated,
             border: (1.0, c.border),
-            child: Row(w_full, h_full, justify_between, items_center, wrap, gap: t.space.sm, children: [
+            child: Row(w_full, justify_between, items_center, wrap, gap: t.space.sm, children: [
                 Row(gap: t.space.sm, items_center, children: [
                     Icon(IconKind::ShieldCheck, size: 18.0, color: c.success),
                     Column(gap: 2.0, children: [
@@ -1199,12 +1276,13 @@ fn scan_bento(
         )
     );
 
-    BentoGrid::new(Responsive::new(1).md(2).lg(4))
-        .item(BentoItem::new(hero_tile).span(2).height(216.0))
-        .item(BentoItem::new(rate_tile).span(1).height(216.0))
-        .item(BentoItem::new(time_tile).span(1).height(216.0))
-        .item(BentoItem::new(safety_tile).span(4).height(84.0))
-        .build(arena, t)
+    ui!(arena, t =>
+        Column(w_full, gap: t.space.md, children: [
+            hero_card,
+            Row(w_full, gap: t.space.md, wrap, items_stretch, children: [m_cur, m_peak, m_avg, m_time]),
+            safety_strip,
+        ])
+    )
 }
 
 fn progress(

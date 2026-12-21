@@ -92,6 +92,9 @@ fn trash_item(path: &Path) -> Result<Option<PathBuf>, AppError> {
             .and_then(|u| u.path())
             .map(|s| PathBuf::from(s.to_string())));
     }
+    if is_live_temp_dir(path) {
+        return trash_temp_contents(path);
+    }
     trash::delete(path).map_err(|e| AppError::Io(e.to_string()))?;
     // Recycle Bin / freedesktop: the newest entry for this path is the one just made.
     // A failed lookup only costs Undo, the file is already safely in the Trash.
@@ -104,6 +107,41 @@ fn trash_item(path: &Path) -> Result<Option<PathBuf>, AppError> {
             .map(|i| PathBuf::from(i.id)));
     }
     // Non-UTF-8 paths on macOS: no location, so no Undo.
+    Ok(None)
+}
+
+/// True for OS user/system Temp roots that running apps always hold open locks inside.
+/// For these folders we trash individual unlocked entries instead of the folder itself.
+fn is_live_temp_dir(path: &Path) -> bool {
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    lower.ends_with("/appdata/local/temp") || lower.ends_with("/windows/temp")
+}
+
+/// Moves unlocked entries inside a live Temp directory to the Trash, skipping locked ones.
+fn trash_temp_contents(dir: &Path) -> Result<Option<PathBuf>, AppError> {
+    let read = std::fs::read_dir(dir).map_err(|e| AppError::Io(e.to_string()))?;
+    let mut moved = 0u64;
+    let mut skipped = 0u64;
+    let mut last_err = None;
+    for entry in read.flatten() {
+        let child = entry.path();
+        match trash::delete(&child) {
+            Ok(()) => moved += 1,
+            Err(e) => {
+                skipped += 1;
+                last_err = Some(e.to_string());
+            }
+        }
+    }
+    if moved == 0 && skipped > 0 {
+        return Err(AppError::Io(format!(
+            "All {skipped} item(s) in Temp are currently in use by running apps ({})",
+            last_err.unwrap_or_default()
+        )));
+    }
     Ok(None)
 }
 
@@ -237,6 +275,17 @@ pub fn recycle_bin_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_windows_live_temp_roots() {
+        assert!(is_live_temp_dir(Path::new(
+            r"C:\Users\DEV_Flutter\AppData\Local\Temp"
+        )));
+        assert!(is_live_temp_dir(Path::new(r"C:\Windows\Temp")));
+        assert!(!is_live_temp_dir(Path::new(
+            r"C:\Users\DEV_Flutter\.gradle\caches"
+        )));
+    }
     use std::path::PathBuf;
     use sweep_domain::entities::action_plan::RiskLevel;
     use uuid::Uuid;

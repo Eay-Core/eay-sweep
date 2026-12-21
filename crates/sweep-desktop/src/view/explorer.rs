@@ -337,7 +337,19 @@ fn inspector_panel(
             ]),
             Column(w_full, gap: t.space.xs, children: [
                 primary_open,
-                Button("Reveal in Finder", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::ExternalLink, on_click: msg(ACT_EXPLORER_REVEAL)),
+                Button(
+                    if cfg!(target_os = "macos") {
+                        "Reveal in Finder"
+                    } else if cfg!(windows) {
+                        "Show in Explorer"
+                    } else {
+                        "Show in Files"
+                    },
+                    variant: ButtonVariant::Outline,
+                    size: ControlSize::Sm,
+                    leading_icon: IconKind::ExternalLink,
+                    on_click: msg(ACT_EXPLORER_REVEAL),
+                ),
                 Button("Copy path", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Copy, on_click: msg(ACT_EXPLORER_COPY_PATH)),
                 Button("Scan from here", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::Search, on_click: msg(ACT_EXPLORER_SCAN_HERE)),
                 Button("Move to Trash", variant: ButtonVariant::Danger, size: ControlSize::Sm, leading_icon: IconKind::Trash2, on_click: msg(ACT_EXPLORER_TRASH_OPEN)),

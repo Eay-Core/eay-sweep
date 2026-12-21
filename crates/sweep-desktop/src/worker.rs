@@ -33,6 +33,14 @@ pub struct Notice {
     pub ok: bool,
 }
 
+/// Live throughput metrics sampled while a scan is running.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanStats {
+    pub current_rate: f64,
+    pub avg_rate: f64,
+    pub peak_rate: f64,
+}
+
 /// What the UI shows for one folder. A snapshot: holding it never blocks the worker.
 #[derive(Clone)]
 pub enum RootState {
@@ -40,6 +48,7 @@ pub enum RootState {
     Scanning {
         started: Instant,
         entries: u64,
+        stats: ScanStats,
     },
     Cleaning {
         started: Instant,
@@ -58,6 +67,10 @@ enum Job {
     Scanning {
         started: Instant,
         scanner: JwalkScanner,
+        last_sample_at: Instant,
+        last_sample_entries: u64,
+        current_rate: f64,
+        peak_rate: f64,
     },
     Cleaning {
         started: Instant,
@@ -83,6 +96,8 @@ struct Shared {
     index_cache_path: Option<PathBuf>,
     update_status: sweep_domain::entities::updater::UpdateStatus,
     update_dismissed: bool,
+    notify_on_scan: bool,
+    notify_on_clean: bool,
     /// Executed cleanups, oldest first (mirrors the history file).
     records: Vec<CleanupRecord>,
     notice: Option<Notice>,
@@ -100,22 +115,54 @@ pub struct Worker {
 
 impl Worker {
     pub fn state(&self, root: &Path) -> RootState {
-        let s = lock(&self.shared);
+        let mut s = lock(&self.shared);
         let ready = match s.results.get(root) {
             Some(Outcome::Ready(report, at)) => Some((report.clone(), *at)),
             _ => None,
         };
-        match (s.jobs.get(root), ready) {
+        match (s.jobs.get_mut(root), ready) {
             (Some(Job::Cleaning { started }), _) => RootState::Cleaning { started: *started },
             (Some(Job::Scanning { scanner, .. }), Some((report, scanned_at))) => RootState::Ready {
                 report,
                 scanned_at,
                 rescanning: Some(scanner.progress.load(Ordering::Relaxed)),
             },
-            (Some(Job::Scanning { started, scanner }), None) => RootState::Scanning {
-                started: *started,
-                entries: scanner.progress.load(Ordering::Relaxed),
-            },
+            (
+                Some(Job::Scanning {
+                    started,
+                    scanner,
+                    last_sample_at,
+                    last_sample_entries,
+                    current_rate,
+                    peak_rate,
+                }),
+                None,
+            ) => {
+                let entries = scanner.progress.load(Ordering::Relaxed);
+                let elapsed = started.elapsed().as_secs_f64().max(0.05);
+                let avg_rate = entries as f64 / elapsed;
+                let dt = last_sample_at.elapsed().as_secs_f64();
+                if dt >= 0.3 {
+                    let delta = entries.saturating_sub(*last_sample_entries);
+                    *current_rate = delta as f64 / dt;
+                    *last_sample_at = Instant::now();
+                    *last_sample_entries = entries;
+                    if *current_rate > *peak_rate {
+                        *peak_rate = *current_rate;
+                    }
+                } else if avg_rate > *peak_rate && elapsed >= 0.2 {
+                    *peak_rate = avg_rate;
+                }
+                RootState::Scanning {
+                    started: *started,
+                    entries,
+                    stats: ScanStats {
+                        current_rate: *current_rate,
+                        avg_rate,
+                        peak_rate: *peak_rate,
+                    },
+                }
+            }
             (None, Some((report, scanned_at))) => RootState::Ready {
                 report,
                 scanned_at,
@@ -156,6 +203,12 @@ impl Worker {
         });
     }
 
+    pub fn set_notification_prefs(&self, on_scan: bool, on_clean: bool) {
+        let mut s = lock(&self.shared);
+        s.notify_on_scan = on_scan;
+        s.notify_on_clean = on_clean;
+    }
+
     /// Starts a background scan of `root` unless one is already running for it.
     pub fn scan(&self, root: PathBuf) {
         let scanner = JwalkScanner::default();
@@ -164,9 +217,14 @@ impl Worker {
             if s.jobs.contains_key(&root) {
                 return;
             }
+            let now = Instant::now();
             let job = Job::Scanning {
-                started: Instant::now(),
+                started: now,
                 scanner: scanner.clone(),
+                last_sample_at: now,
+                last_sample_entries: 0,
+                current_rate: 0.0,
+                peak_rate: 0.0,
             };
             s.jobs.insert(root.clone(), job);
         }
@@ -176,7 +234,26 @@ impl Worker {
             let mut s = lock(&shared);
             s.jobs.remove(&root);
             let outcome = match outcome {
-                Ok(report) => Outcome::Ready(Arc::new(report), SystemTime::now()),
+                Ok(report) => {
+                    if s.notify_on_scan {
+                        let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
+                        let label = root.file_name().map_or_else(
+                            || root.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        s.notice = Some(Notice {
+                            id,
+                            title: "Scan complete",
+                            text: format!(
+                                "{label} · {} ({} files)",
+                                format_bytes(report.total_bytes),
+                                report.file_count
+                            ),
+                            ok: true,
+                        });
+                    }
+                    Outcome::Ready(Arc::new(report), SystemTime::now())
+                }
                 // A cancelled rescan keeps the previous report.
                 Err(_) if scanner.cancel.load(Ordering::Relaxed) => match s.results.remove(&root) {
                     Some(prev @ Outcome::Ready(..)) => prev,
@@ -254,40 +331,46 @@ impl Worker {
                 let record = CleanupRecord::new(root.clone(), noun, out.trashed.clone());
                 s.records.push(record);
             }
-            s.notice = Some(match result {
-                Ok(out) => {
-                    let n = out.trashed.len();
-                    let mut text = format!(
-                        "Moved {n} {noun}{} to Trash, freed {}.",
-                        if n == 1 { "" } else { "s" },
-                        format_bytes(out.reclaimed_bytes)
-                    );
-                    if let Some((path, err)) = out.failed.first() {
-                        text += &format!(
-                            " {} failed (e.g. {}: {err}).",
-                            out.failed.len(),
-                            path.display()
+            let show_clean_notice = match &result {
+                Ok(out) => s.notify_on_clean || !out.failed.is_empty(),
+                Err(_) => true,
+            };
+            if show_clean_notice {
+                s.notice = Some(match result {
+                    Ok(out) => {
+                        let n = out.trashed.len();
+                        let mut text = format!(
+                            "Moved {n} {noun}{} to Trash, freed {}.",
+                            if n == 1 { "" } else { "s" },
+                            format_bytes(out.reclaimed_bytes)
                         );
+                        if let Some((path, err)) = out.failed.first() {
+                            text += &format!(
+                                " {} failed (e.g. {}: {err}).",
+                                out.failed.len(),
+                                path.display()
+                            );
+                        }
+                        text += " Empty the Trash to free the space on disk.";
+                        Notice {
+                            id,
+                            title: if out.failed.is_empty() {
+                                "Moved to Trash"
+                            } else {
+                                "Moved with errors"
+                            },
+                            text,
+                            ok: out.failed.is_empty(),
+                        }
                     }
-                    text += " Empty the Trash to free the space on disk.";
-                    Notice {
+                    Err(e) => Notice {
                         id,
-                        title: if out.failed.is_empty() {
-                            "Moved to Trash"
-                        } else {
-                            "Moved with errors"
-                        },
-                        text,
-                        ok: out.failed.is_empty(),
-                    }
-                }
-                Err(e) => Notice {
-                    id,
-                    title: "Nothing was moved",
-                    text: e,
-                    ok: false,
-                },
-            });
+                        title: "Nothing was moved",
+                        text: e,
+                        ok: false,
+                    },
+                });
+            }
             drop(s);
             worker.save_history();
             worker.scan(root);

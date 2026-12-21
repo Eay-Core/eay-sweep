@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
+### Added
+
+- **Preferences page:** configure notifications when scans or cleanups complete, toast auto-close duration (`4s` / `6s` / `10s` / `Manual`), automatic update checks on launch, and theme switching (persisted in `preferences.json`).
+- **Live scan telemetry:** symmetrical scan cockpit with `BorderBeam`, centered `PulseRings` beacon, and 4 balanced cards for **Current speed**, **Peak speed**, **Average speed**, and **Elapsed**.
+- **macOS Developer ID signing & notarization:** release workflow now signs with the `Eay-Core` org Apple Developer ID certificate, notarizes via `notarytool`, and staples `eay-sweep.app` so Full Disk Access persists across updates.
+
+### Changed
+
+- **Fullscreen Overview layout:** responsive treemap and chart heights scale with viewport size, `Biggest items` shows up to 12 rows on tall screens, and cards stretch evenly with zero awkward empty gaps.
+- **Junk expanded folder drawer:** clicking **Show folders** now opens a clean inset drawer with hairline divider, chevron toggle, folder icons, right-aligned size badges, and per-folder **Reveal** buttons.
+- **Ambient canvas gradient:** refined diagonal canvas gradient with balanced radial glow in both Dark and Light modes.
+- **Explorer Inspector labels:** now platform-aware (`Show in Explorer` on Windows, `Reveal in Finder` on macOS, `Show in Files` on Linux).
+
+### Fixed
+
+- **Windows live Temp cleanup:** cleaning `AppData\Local\Temp` or `Windows\Temp` now moves individual unlocked entries to the Recycle Bin and skips in-use files instead of failing the entire folder (`0x80270028`).
+- **Windows Explorer actions:** `reveal_in_file_manager`, `open_path`, and `copy_to_clipboard` now spawn non-blocking with `CREATE_NO_WINDOW` and handle `explorer.exe`'s exit code `1` quirk cleanly.
+- **Toast notifications:** solid opaque background so text behind toasts never bleeds through, plus automatic dismissal after the configured delay.
+- **AI Organize (`eay-core` client):** retries transient `502`/`503`/`504` gateway errors once, decodes `Transfer-Encoding: chunked` responses, surfaces detailed upstream error messages, and caps top-level file listing at 80 entries for faster responses.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
@@ -68,7 +90,8 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Eay-Core/eay-sweep/releases/tag/v0.1.0

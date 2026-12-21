@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-application"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "rayon",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "eayui-components",
@@ -2358,6 +2358,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "rfd",
+ "serde",
  "serde_json",
  "sweep-application",
  "sweep-domain",
@@ -2369,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-domain"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2379,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-infrastructure"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2398,7 +2399,7 @@ dependencies = [
 
 [[package]]
 name = "sweep-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "sweep-application",
