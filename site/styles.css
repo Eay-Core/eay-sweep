@@ -233,30 +233,25 @@ p code, td code, .ledger code {
   font-weight: 500;
 }
 
-/* 3D ASCII Disk Sweep Plate */
-.hero-rig .iso-figure {
+/* 3D ASCII disk — frameless, sits directly on the page */
+.ascii-figure {
   margin: 0;
-}
-
-.hero-rig .iso-plate.ascii-plate {
-  position: relative;
-  padding: 0;
-  background: #0e0f11;
-  box-shadow: 0 0 0 1px var(--line-strong);
-  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.hero-rig .iso-plate-corner {
-  z-index: 4;
-  user-select: none;
-  -webkit-user-select: none;
-  pointer-events: none;
+.ascii-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--ink-3);
 }
 
-.hero-rig .iso-plate-corner[data-corner="readout"] {
+.ascii-label {
   color: var(--ink-2);
 }
 
@@ -266,34 +261,23 @@ p code, td code, .ledger code {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  margin-right: 7px;
-  vertical-align: middle;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
-  transition: background 200ms ease, box-shadow 200ms ease;
+  margin-right: 8px;
+  vertical-align: 1px;
+  transition: background 200ms ease;
 }
 
 .ascii-dot.brass {
   background: var(--brass);
-  box-shadow: 0 0 8px rgba(217, 155, 82, 0.7);
 }
 
 .ascii-dot.paused {
   background: var(--ink-3);
-  box-shadow: none;
-}
-
-.ascii-viewport {
-  position: relative;
-  width: 100%;
-  height: 368px;
-  padding-top: 30px;
-  background: #0e0f11;
 }
 
 #ascii-disk-canvas {
   display: block;
   width: 100%;
-  height: 100%;
+  height: 470px;
   cursor: grab;
   touch-action: none;
 }
@@ -302,15 +286,9 @@ p code, td code, .ledger code {
   cursor: grabbing;
 }
 
-.ascii-telemetry {
-  padding: 0 14px 36px;
-  background: #0e0f11;
-}
-
 .ascii-telemetry-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
   gap: 0.75rem;
   font-family: var(--mono);
   font-size: 0.68rem;
@@ -320,75 +298,53 @@ p code, td code, .ledger code {
 }
 
 .ascii-progress-track {
-  width: 100%;
-  height: 2px;
-  background: #1f2228;
-  overflow: hidden;
+  height: 1px;
+  background: var(--line-strong);
 }
 
 .ascii-progress-bar {
   height: 100%;
-  width: 12%;
+  width: 0;
   background: var(--accent);
-  transition: background 200ms ease;
 }
 
 .rig-controls {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--line-strong);
-  border-top: 0;
-  background: var(--recess);
+  display: flex;
+  gap: 1.4rem;
+  margin-top: 0.9rem;
 }
 
 .rig-tab {
   appearance: none;
-  background: transparent;
+  background: none;
   border: 0;
-  border-right: 1px solid var(--line);
-  color: var(--ink-3);
-  padding: 0.65rem 0.5rem;
+  padding: 0 0 3px;
   font-family: var(--mono);
   font-size: 0.72rem;
   letter-spacing: 0.04em;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.12rem;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.rig-tab:last-child {
-  border-right: 0;
-}
-
-.rig-tab span {
-  font-size: 0.62rem;
   color: var(--ink-3);
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+  transition: color 140ms ease, border-color 140ms ease;
 }
 
 .rig-tab:hover {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.025);
 }
 
 .rig-tab.active {
-  background: var(--surface);
   color: var(--accent);
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.rig-tab.active span {
-  color: var(--ink-2);
+  border-bottom-color: var(--accent);
 }
 
 .iso-caption {
-  margin: 0.75rem 0 0;
+  margin: 0.7rem 0 0;
   font-family: var(--mono);
   font-size: 0.72rem;
   color: var(--ink-3);
-  line-height: 1.45;
+  line-height: 1.5;
+  max-width: 62ch;
+  min-height: 3em;
 }
 
 /* Ruled capability ledger */
@@ -629,19 +585,12 @@ p code, td code, .ledger code {
   .safety-grid {
     grid-template-columns: 1fr;
   }
+  #ascii-disk-canvas {
+    height: 340px;
+  }
   .rig-controls {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .rig-tab:nth-child(2) {
-    border-right: 0;
-  }
-  .rig-tab:nth-child(-n+2) {
-    border-bottom: 1px solid var(--line);
+    gap: 1rem;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .rig-carriage {
-    transition: none;
-  }
-}
+

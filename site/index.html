@@ -12,10 +12,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="iso.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="iso">
+<body>
   <header class="topbar">
     <div class="topbar-inner wrap">
       <a class="brand" href="#top">
@@ -59,32 +58,24 @@
       </div>
 
       <div class="hero-rig">
-        <figure class="iso-figure">
-          <div class="iso-plate ascii-plate">
-            <div class="iso-plate-corners" aria-hidden="true">
-              <span class="iso-plate-corner" data-corner="fig"><span class="ascii-dot" id="ascii-status-dot"></span>Fig 01</span>
-              <span class="iso-plate-corner" data-corner="title">3D ASCII DISK SWEEP</span>
-              <span class="iso-plate-corner" data-corner="hint">drag to orbit · ← →</span>
-              <span class="iso-plate-corner" data-corner="readout" id="rig-readout">01 · SCAN — jwalk + rayon · 84k entries/s</span>
+        <figure class="ascii-figure">
+          <div class="ascii-head">
+            <span class="ascii-label"><span class="ascii-dot" id="ascii-status-dot"></span>Fig 01 · 3D disk sweep</span>
+            <span class="ascii-hint">drag to orbit · ← →</span>
+          </div>
+          <canvas id="ascii-disk-canvas" aria-label="Interactive 3D ASCII hard disk showing scanning, junk detection, cleanup, and verification"></canvas>
+          <div class="ascii-telemetry" aria-hidden="true">
+            <div class="ascii-telemetry-row">
+              <span id="ascii-metric-left">INDEXING 12,400 ENTRIES</span>
+              <span id="ascii-metric-right">64k entries/s · read-only</span>
             </div>
-            <div class="ascii-viewport">
-              <canvas id="ascii-disk-canvas" aria-label="Interactive 3D ASCII animation showing disk scanning, junk detection, cleanup, and BLAKE3 verification"></canvas>
-            </div>
-            <div class="ascii-telemetry" aria-hidden="true">
-              <div class="ascii-telemetry-row">
-                <span id="ascii-metric-left">INDEXING 12,400 ENTRIES</span>
-                <span id="ascii-metric-right">64k entries/s · read-only</span>
-              </div>
-              <div class="ascii-progress-track">
-                <div class="ascii-progress-bar" id="ascii-progress-bar"></div>
-              </div>
-            </div>
+            <div class="ascii-progress-track"><div class="ascii-progress-bar" id="ascii-progress-bar"></div></div>
           </div>
           <div class="rig-controls" role="tablist" aria-label="Sweep stages">
-            <button class="rig-tab active" role="tab" aria-selected="true" data-stage="0">01 SCAN<span>parallel index</span></button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="1">02 JUNK<span>25 cache kinds</span></button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="2">03 CLEAN<span>BLAKE3 + Trash</span></button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="3">04 VAULT<span>S3 / WebDAV</span></button>
+            <button class="rig-tab active" role="tab" aria-selected="true" data-stage="0">01 Scan</button>
+            <button class="rig-tab" role="tab" aria-selected="false" data-stage="1">02 Junk</button>
+            <button class="rig-tab" role="tab" aria-selected="false" data-stage="2">03 Clean</button>
+            <button class="rig-tab" role="tab" aria-selected="false" data-stage="3">04 Vault</button>
           </div>
           <figcaption class="iso-caption" id="rig-caption">
             Parallel scan walks folders read-only, recording sizes, file types, languages, and live peak throughput without touching disk.

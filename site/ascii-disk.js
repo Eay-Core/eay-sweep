@@ -1,14 +1,15 @@
-// 3D ASCII Disk Scanning-to-Cleaning Engine (zero-dependency canvas renderer).
-// Renders a Z-buffered 3D platter stack with rotating sweep beam, elevated junk clusters,
-// ascending cleanup particles, actuator arm, and interactive drag-to-orbit.
+// HD 3D ASCII disk: per-character ray-caster (orthographic) over a real scene —
+// three stacked platters, spindle hub, actuator pivot, arm and read head.
+// Every character cell casts a ray, so surfaces are solid and the silhouette reads clearly.
 (function () {
+  "use strict";
   const canvas = document.getElementById("ascii-disk-canvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const readoutEl = document.getElementById("rig-readout");
   const captionEl = document.getElementById("rig-caption");
+  const readoutEl = document.getElementById("rig-readout");
   const metricLeftEl = document.getElementById("ascii-metric-left");
   const metricRightEl = document.getElementById("ascii-metric-right");
   const progressBarEl = document.getElementById("ascii-progress-bar");
@@ -17,94 +18,94 @@
 
   const STAGES = [
     {
-      name: "SCAN",
       readout: "01 · SCAN — jwalk + rayon · 84k entries/s",
       caption: "Parallel scan walks folders read-only, recording sizes, file types, languages, and live peak throughput without touching disk.",
+      duration: 4200,
+    },
+    {
+      readout: "02 · JUNK — 27.1 GB flagged · 25 kinds",
+      caption: "Rebuildable caches (node_modules, target/, Gradle, Xcode, Docker, Windows Temp) and BLAKE3 duplicates light up on the platter map.",
       duration: 3600,
     },
     {
-      name: "JUNK",
-      readout: "02 · JUNK — 27.1 GB flagged · 25 kinds",
-      caption: "Rebuildable caches (node_modules, target/, Gradle, Xcode, Docker, Windows Temp contents) rise out of the platter map before confirmation.",
-      duration: 3200,
+      readout: "03 · CLEAN — Trash-first sweep",
+      caption: "Flagged sectors dissolve into the OS Trash, every move logged in history.json for 1-click non-overwriting Undo.",
+      duration: 4200,
     },
     {
-      name: "CLEAN",
-      readout: "03 · CLEAN — BLAKE3 + Trash-first sweep",
-      caption: "Duplicates and flagged caches dissolve off the disk surface into OS Trash with 1-click non-overwriting Undo logged in history.json.",
-      duration: 3800,
-    },
-    {
-      name: "VAULT",
-      readout: "04 · VAULT — S3 SigV4 / WebDAV verified",
-      caption: "Cold archives stay verified by BLAKE3 checksum before offload; the disk settles back into a clean, uniform healthy state.",
-      duration: 3000,
+      readout: "04 · VAULT — S3 / WebDAV verified",
+      caption: "Cold archives are checksum-verified before offload; the disk settles back into a clean, healthy state.",
+      duration: 3400,
     },
   ];
 
-  // Character ramps by surface role
-  const RAMP_SURFACE = " .:-=+*#%@";
-  const RAMP_RIM = ".:-=#@";
-  const RAMP_JUNK = "%#@&";
-  const RAMP_CLEAN = ".:=*+";
+  // ---------- Palette ----------
+  const RAMP = " .,:-~=+*o#%&@";
+  const RL = RAMP.length - 1;
+  const LEVELS = 16;
+  const T_METAL = 0, T_EM = 1, T_BRASS = 2, T_CORAL = 3, T_DIM = 4;
+  const PAL_DEF = [
+    [[38, 41, 48], [248, 247, 242]], // metal
+    [[6, 52, 37], [190, 255, 228]], // emerald
+    [[64, 42, 18], [255, 224, 165]], // brass
+    [[74, 31, 25], [255, 194, 176]], // coral
+    [[26, 28, 33], [104, 109, 120]], // dim
+  ];
+  const PALETTE = [];
+  for (const [a, b] of PAL_DEF) {
+    for (let i = 0; i < LEVELS; i++) {
+      const k = Math.pow(i / (LEVELS - 1), 0.85);
+      PALETTE.push(
+        `rgb(${Math.round(a[0] + (b[0] - a[0]) * k)},${Math.round(a[1] + (b[1] - a[1]) * k)},${Math.round(a[2] + (b[2] - a[2]) * k)})`
+      );
+    }
+  }
 
-  // Deterministic pseudo-random sector classification (junk + dupe clusters)
-  const PLATTERS = 3;
-  const PLATTER_Y = [-0.58, 0.0, 0.58];
-  const OUTER_R = 1.48;
-  const INNER_R = 0.34;
-  const TRACKS = 11;
-  const SECTORS = 56;
+  // ---------- Scene ----------
+  const R = 1.5;
+  const INNER = 0.3;
+  const THICK = 0.07;
+  const PY = [-0.36, -0.13, 0.1]; // top surface Y of each platter
+  const TOP = PY[2];
+  const TRACKS = 16;
+  const SECTORS = 64;
+  const SPINDLE_R = 0.24;
+  const BASE_Y = -0.3;
+  const PIVOT_X = 1.75;
+  const PIVOT_Z = -0.95;
+  const PIVOT_R = 0.17;
+  const ARM_L = 1.75;
+  const ARM_BASE = Math.atan2(-PIVOT_Z, -PIVOT_X);
+  const TWO_PI = Math.PI * 2;
 
   function hash(a, b, c) {
-    let n = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+    const n = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
     return n - Math.floor(n);
   }
 
-  // Classify each sector cell as 0 = healthy, 1 = junk cluster, 2 = duplicate block
-  const cellType = [];
-  const cellJitter = [];
-  for (let p = 0; p < PLATTERS; p++) {
+  // 0 = healthy, 1 = junk, 2 = duplicate
+  const cellType = new Uint8Array(3 * TRACKS * SECTORS);
+  const cellJit = new Float32Array(3 * TRACKS * SECTORS);
+  for (let p = 0; p < 3; p++) {
     for (let r = 0; r < TRACKS; r++) {
       for (let s = 0; s < SECTORS; s++) {
-        const ang = (s / SECTORS) * Math.PI * 2;
+        const i = (p * TRACKS + r) * SECTORS + s;
+        const ang = (s / SECTORS) * TWO_PI;
         const n = hash(p * 3.1, r * 1.7, s * 2.3);
-        const clusterA = Math.sin(ang * 3 + p * 2.1 + r * 0.45);
-        const clusterB = Math.cos(ang * 2 - p * 1.4 - r * 0.35);
+        const ca = Math.sin(ang * 3 + p * 2.1 + r * 0.42);
+        const cb = Math.cos(ang * 2 - p * 1.4 - r * 0.33);
         let t = 0;
-        if (r >= 2 && r <= 9) {
-          if (clusterA > 0.62 && n > 0.32) t = 1; // junk
-          else if (clusterB > 0.72 && n > 0.45) t = 2; // duplicate
+        if (r >= 2 && r <= TRACKS - 2) {
+          if (ca > 0.6 && n > 0.3) t = 1;
+          else if (cb > 0.74 && n > 0.42) t = 2;
         }
-        cellType.push(t);
-        cellJitter.push(n);
+        cellType[i] = t;
+        cellJit[i] = n;
       }
     }
   }
 
-  function idxCell(p, r, s) {
-    return (p * TRACKS + r) * SECTORS + (s % SECTORS);
-  }
-
-  // Floating cleanup particles emitted during CLEAN stage
-  const particles = [];
-  function spawnParticle(x, y, z, color) {
-    if (particles.length > 130) return;
-    particles.push({
-      x,
-      y,
-      z,
-      vx: (Math.random() - 0.5) * 0.45,
-      vy: 0.9 + Math.random() * 1.15,
-      vz: (Math.random() - 0.5) * 0.45,
-      life: 1.0,
-      decay: 0.8 + Math.random() * 0.7,
-      ch: Math.random() > 0.45 ? "*" : Math.random() > 0.5 ? "+" : "·",
-      color,
-    });
-  }
-
-  // State
+  // ---------- State ----------
   let stage = 0;
   let stageTime = 0;
   let globalTime = 0;
@@ -112,95 +113,131 @@
   let autoCycle = true;
   let paused = false;
 
-  // Camera orbit state (clean isometric-like elevation keeps all 3 platters distinct)
-  const homeYaw = -0.46;
-  const homePitch = 0.34;
-  let yaw = homeYaw;
-  let pitch = homePitch;
-  let targetYaw = homeYaw;
-  let targetPitch = homePitch;
-  let dragging = false;
-  let lastPointerX = 0;
-  let lastPointerY = 0;
+  const homeYaw = 0.62;
+  const homePitch = 0.56;
+  let yaw = homeYaw, pitch = homePitch, targetYaw = homeYaw, targetPitch = homePitch;
+  let dragging = false, lastPX = 0, lastPY = 0, userYawOffset = 0;
 
   const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // Responsive canvas grid sizing
-  let cssW = 600;
-  let cssH = 380;
-  let cols = 76;
-  let rows = 30;
-  let charW = 7.8;
-  let charH = 12.6;
-  let dpr = 1;
+  const particles = [];
 
-  // Pre-allocated Z-buffer & cell buffers
-  let zbuf = new Float32Array(cols * rows);
-  let chbuf = new Array(cols * rows);
-  let clbuf = new Array(cols * rows);
+  // ---------- Canvas grid ----------
+  let cssW = 600, cssH = 460, cols = 140, rows = 60, cw = 4, ch = 7.5, dpr = 1;
+  let charBuf = [], colBuf = new Int16Array(0), depthBuf = new Float32Array(0), lumBuf = new Float32Array(0), tintBuf = new Int8Array(0);
+  let buckets = [];
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
     cssW = rect.width;
     cssH = rect.height;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
-
-    // Choose crisp monospace cell size scaled to container width
-    const fontSize = Math.max(8.5, Math.min(10.0, cssW / 60));
+    const fontSize = Math.max(4.6, Math.min(5.6, cssW / 120));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.font = `500 ${fontSize}px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `700 ${fontSize}px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "center";
-
-    charW = ctx.measureText("M").width * 1.02;
-    charH = fontSize * 1.12;
-    cols = Math.max(56, Math.floor(cssW / charW));
-    rows = Math.max(24, Math.floor(cssH / charH));
-
-    zbuf = new Float32Array(cols * rows);
-    chbuf = new Array(cols * rows);
-    clbuf = new Array(cols * rows);
+    cw = ctx.measureText("M").width;
+    ch = fontSize * 1.16;
+    cols = Math.floor(cssW / cw);
+    rows = Math.floor(cssH / ch);
+    const n = cols * rows;
+    charBuf = new Array(n);
+    colBuf = new Int16Array(n);
+    depthBuf = new Float32Array(n);
+    lumBuf = new Float32Array(n);
+    tintBuf = new Int8Array(n);
+    buckets = PALETTE.map(() => []);
   }
 
-  function clearBuffers() {
-    zbuf.fill(-1e9);
-    chbuf.fill(" ");
-    clbuf.fill("#666a72");
-  }
+  // ---------- Ray intersection (writes into hit*) ----------
+  let hitT, hitMat, hitNX, hitNY, hitNZ, hitX, hitY, hitZ, hitP;
 
-  function plot(x, y, z, ch, color, cosY, sinY, cosP, sinP, scale, cx, cy) {
-    // Rotate around Y (yaw)
-    const x1 = x * cosY + z * sinY;
-    const z1 = -x * sinY + z * cosY;
-    // Rotate around X (pitch)
-    const y2 = y * cosP - z1 * sinP;
-    const z2 = y * sinP + z1 * cosP;
-
-    // Pure orthographic-style projection keeps vertical spindle & actuator pillar razor-straight
-    const sx = cx + x1 * scale;
-    const sy = cy - y2 * scale * 0.96;
-
-    const col = Math.floor(sx / charW);
-    const row = Math.floor(sy / charH);
-    if (col < 1 || col >= cols - 1 || row < 1 || row >= rows - 1) return;
-
-    const i = row * cols + col;
-    if (z2 > zbuf[i]) {
-      zbuf[i] = z2;
-      chbuf[i] = ch;
-      clbuf[i] = color;
+  function cylinder(ox, oy, oz, dx, dy, dz, cx, cz, r, y0, y1, mat, p) {
+    // top cap (camera always looks downward)
+    if (dy < 0) {
+      const t = (y1 - oy) / dy;
+      if (t > 0 && t < hitT) {
+        const x = ox + dx * t - cx, z = oz + dz * t - cz;
+        if (x * x + z * z <= r * r) {
+          hitT = t; hitMat = mat; hitP = p;
+          hitNX = 0; hitNY = 1; hitNZ = 0;
+          hitX = x + cx; hitY = y1; hitZ = z + cz;
+        }
+      }
     }
+    // side wall
+    const lx = ox - cx, lz = oz - cz;
+    const a = dx * dx + dz * dz;
+    const b = 2 * (lx * dx + lz * dz);
+    const c = lx * lx + lz * lz - r * r;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return;
+    const t = (-b - Math.sqrt(disc)) / (2 * a);
+    if (t <= 0 || t >= hitT) return;
+    const y = oy + dy * t;
+    if (y < y0 || y > y1) return;
+    const x = lx + dx * t, z = lz + dz * t;
+    hitT = t; hitMat = mat + 1; hitP = p;
+    hitNX = x / r; hitNY = 0; hitNZ = z / r;
+    hitX = x + cx; hitY = y; hitZ = z + cz;
+  }
+
+  function box(ox, oy, oz, dx, dy, dz, px, pz, ca, sa, x0, x1, y0, y1, z0, z1, mat) {
+    // transform ray into arm-local frame (rotation about Y by angle with cos=ca, sin=sa)
+    const rx = ox - px, rz = oz - pz;
+    const lox = rx * ca + rz * sa, loz = -rx * sa + rz * ca;
+    const ldx = dx * ca + dz * sa, ldz = -dx * sa + dz * ca;
+    let tmin = -1e9, tmax = 1e9, axis = 0, sign = 0;
+    // X slab
+    {
+      const inv = 1 / ldx;
+      let t1 = (x0 - lox) * inv, t2 = (x1 - lox) * inv, s = -1;
+      if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
+      if (t1 > tmin) { tmin = t1; axis = 0; sign = s; }
+      if (t2 < tmax) tmax = t2;
+    }
+    {
+      const inv = 1 / dy;
+      let t1 = (y0 - oy) * inv, t2 = (y1 - oy) * inv, s = -1;
+      if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
+      if (t1 > tmin) { tmin = t1; axis = 1; sign = s; }
+      if (t2 < tmax) tmax = t2;
+    }
+    {
+      const inv = 1 / ldz;
+      let t1 = (z0 - loz) * inv, t2 = (z1 - loz) * inv, s = -1;
+      if (t1 > t2) { const tt = t1; t1 = t2; t2 = tt; s = 1; }
+      if (t1 > tmin) { tmin = t1; axis = 2; sign = s; }
+      if (t2 < tmax) tmax = t2;
+    }
+    if (tmax < tmin || tmin <= 0 || tmin >= hitT) return;
+    let nlx = 0, nly = 0, nlz = 0;
+    if (axis === 0) nlx = sign; else if (axis === 1) nly = sign; else nlz = sign;
+    hitT = tmin; hitMat = mat; hitP = 0;
+    hitNX = nlx * ca - nlz * sa; hitNY = nly; hitNZ = nlx * sa + nlz * ca;
+    hitX = ox + dx * tmin; hitY = oy + dy * tmin; hitZ = oz + dz * tmin;
+  }
+
+  // Materials
+  const M_PLATTER_TOP = 1, M_PLATTER_RIM = 2, M_SPINDLE_TOP = 3, M_SPINDLE_SIDE = 4;
+  const M_PIVOT_TOP = 5, M_PIVOT_SIDE = 6, M_ARM = 7, M_HEAD = 8, M_BASE_TOP = 9, M_BASE_SIDE = 10;
+
+  // ---------- Frame ----------
+  function angDist(a, b) {
+    let d = (a - b) % TWO_PI;
+    if (d < -Math.PI) d += TWO_PI;
+    if (d > Math.PI) d -= TWO_PI;
+    return d;
   }
 
   function setStage(idx, fromUser) {
     stage = (idx + STAGES.length) % STAGES.length;
     stageTime = 0;
-    if (fromUser) {
-      autoCycle = false;
-    }
+    if (fromUser) autoCycle = true;
     if (readoutEl) readoutEl.textContent = STAGES[stage].readout;
     if (captionEl) captionEl.textContent = STAGES[stage].caption;
     tabs.forEach((tab, i) => {
@@ -208,49 +245,17 @@
       tab.setAttribute("aria-selected", i === stage ? "true" : "false");
     });
     if (reduced) {
-      renderFrame(0.016, true);
+      stageTime = STAGES[stage].duration * 0.6;
+      render(0, true);
     }
   }
 
-  // Expose tiny helper for testing/inspection
   window.__eayAsciiSetStage = (idx, progress) => {
     setStage(idx, true);
     stageTime = (progress ?? 0.55) * STAGES[stage].duration;
     globalTime = 2.4 + idx * 1.1;
-    renderFrame(0.016, true);
+    render(0.016, true);
   };
-
-  function lumColor(lum, tint) {
-    const l = Math.max(0, Math.min(1, lum));
-    if (tint === "emerald") {
-      if (l > 0.8) return "#6ee7b7";
-      if (l > 0.55) return "#10b981";
-      if (l > 0.3) return "#0b875e";
-      return "#07533b";
-    }
-    if (tint === "brass") {
-      if (l > 0.78) return "#f3c782";
-      if (l > 0.5) return "#d99b52";
-      if (l > 0.25) return "#9d6d34";
-      return "#61411d";
-    }
-    if (tint === "dupe") {
-      if (l > 0.72) return "#fca5a5";
-      if (l > 0.45) return "#e07a5f";
-      return "#8d4736";
-    }
-    if (tint === "dim") {
-      if (l > 0.65) return "#535862";
-      if (l > 0.35) return "#363a42";
-      return "#23262c";
-    }
-    // Neutral anodized metal
-    if (l > 0.82) return "#f0efe9";
-    if (l > 0.62) return "#c7c8cc";
-    if (l > 0.42) return "#8d9199";
-    if (l > 0.22) return "#585c66";
-    return "#32353d";
-  }
 
   function updateHUD(progress) {
     if (progressBarEl) {
@@ -259,24 +264,17 @@
     }
     if (metricLeftEl && metricRightEl) {
       if (stage === 0) {
-        const files = Math.floor(12400 + progress * 412800).toLocaleString("en-US");
-        const rate = Math.floor(62 + Math.sin(globalTime * 4.5) * 9 + progress * 22);
-        metricLeftEl.textContent = `INDEXING ${files} ENTRIES`;
-        metricRightEl.textContent = `${rate}k entries/s · read-only`;
+        metricLeftEl.textContent = `INDEXING ${Math.floor(12400 + progress * 412800).toLocaleString("en-US")} ENTRIES`;
+        metricRightEl.textContent = `${Math.floor(62 + Math.sin(globalTime * 4.5) * 9 + progress * 22)}k entries/s · read-only`;
       } else if (stage === 1) {
-        const gb = (progress * 27.1).toFixed(1);
-        const kinds = Math.max(1, Math.round(progress * 25));
-        metricLeftEl.textContent = `FLAGGED ${gb} GB RECLAIMABLE`;
-        metricRightEl.textContent = `${kinds}/25 cache kinds`;
+        metricLeftEl.textContent = `FLAGGED ${(progress * 27.1).toFixed(1)} GB RECLAIMABLE`;
+        metricRightEl.textContent = `${Math.max(1, Math.round(progress * 25))}/25 cache kinds`;
       } else if (stage === 2) {
-        const freed = (progress * 27.1).toFixed(1);
-        const left = (27.1 - progress * 27.1).toFixed(1);
-        metricLeftEl.textContent = `FREED ${freed} GB → TRASH`;
-        metricRightEl.textContent = `${left} GB remaining`;
+        metricLeftEl.textContent = `FREED ${(progress * 27.1).toFixed(1)} GB → TRASH`;
+        metricRightEl.textContent = `${(27.1 - progress * 27.1).toFixed(1)} GB remaining`;
       } else {
-        const verified = Math.round(progress * 100);
-        metricLeftEl.textContent = `BLAKE3 VERIFIED ${verified}%`;
-        metricRightEl.textContent = `27.1 GB reclaimed · clean`;
+        metricLeftEl.textContent = `BLAKE3 VERIFIED ${Math.round(progress * 100)}%`;
+        metricRightEl.textContent = "27.1 GB reclaimed · clean";
       }
     }
     if (statusDotEl) {
@@ -285,281 +283,245 @@
     }
   }
 
-  function renderFrame(dt, staticOnly) {
-    const dur = STAGES[stage].duration;
-    const progress = Math.min(1, Math.max(0, stageTime / dur));
+  function render(dt, staticOnly) {
+    const progress = Math.min(1, Math.max(0, stageTime / STAGES[stage].duration));
 
     if (!staticOnly) {
       if (!dragging) {
-        // Gentle breathing sway around home angle
-        targetYaw = homeYaw + Math.sin(globalTime * 0.28) * 0.26;
-        targetPitch = homePitch + Math.sin(globalTime * 0.2) * 0.05;
+        targetYaw = homeYaw + userYawOffset + Math.sin(globalTime * 0.25) * 0.22;
+        targetPitch = homePitch + Math.sin(globalTime * 0.18) * 0.04;
       }
-      yaw += (targetYaw - yaw) * Math.min(1, dt * 6);
-      pitch += (targetPitch - pitch) * Math.min(1, dt * 6);
+      const k = Math.min(1, dt * 5);
+      yaw += (targetYaw - yaw) * k;
+      pitch += (targetPitch - pitch) * k;
     }
 
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
+    // Camera basis (orthographic)
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const cX = Math.sin(yaw) * cp, cY = sp, cZ = Math.cos(yaw) * cp; // towards camera
+    const fX = -cX, fY = -cY, fZ = -cZ;
+    let rX = cZ, rZ = -cX;
+    const rl = Math.hypot(rX, rZ);
+    rX /= rl; rZ /= rl;
+    const uX = -rZ * fY, uY = rZ * fX - rX * fZ, uZ = rX * fY; // up = right × forward
 
-    const scale = Math.min(cssW * 0.215, cssH * 0.38);
-    const cx = cssW * 0.47;
-    const cy = cssH * 0.50;
+    // Light & half-vector
+    let lX = -0.45, lY = 0.82, lZ = 0.36;
+    const ll = Math.hypot(lX, lY, lZ);
+    lX /= ll; lY /= ll; lZ /= ll;
+    let hX = lX + cX, hY = lY + cY, hZ = lZ + cZ;
+    const hl = Math.hypot(hX, hY, hZ);
+    hX /= hl; hY /= hl; hZ /= hl;
+    const sheenAng = Math.atan2(cZ, cX) + Math.PI / 2;
 
-    clearBuffers();
+    const scale = Math.min(cssW / 4.6, cssH / 3.4);
+    const TX = 0.25, TY = -0.05, TZ = -0.05;
 
-    // Normalized sweep beam angle in [0, 2PI]
-    const sweepAngle =
-      stage === 0
-        ? (progress * Math.PI * 2.2) % (Math.PI * 2)
-        : stage === 2
-        ? ((1 - progress) * Math.PI * 2.4 + Math.PI * 2) % (Math.PI * 2)
-        : (globalTime * 0.85) % (Math.PI * 2);
+    // Animated parts
+    const spin = globalTime * (stage === 0 ? 0.9 : stage === 2 ? 0.6 : 0.25);
+    const sweepAng = stage === 0 ? globalTime * 2.6 : globalTime * 1.2;
+    const swing = 0.5 + 0.5 * Math.sin(globalTime * (stage === 0 ? 2.2 : stage === 2 ? 1.6 : 0.7));
+    const armA = ARM_BASE - (0.3 + 0.4 * swing);
+    const aCos = Math.cos(armA), aSin = Math.sin(armA);
 
-    const spinOffset = globalTime * (stage === 0 ? 0.55 : stage === 2 ? 0.35 : 0.16);
+    for (const b of buckets) b.length = 0;
 
-    // 1. Render subtle floor grid shadow ring beneath bottom platter
-    const floorY = PLATTER_Y[0] - 0.34;
-    for (let a = 0; a < 56; a++) {
-      const ang = (a / 56) * Math.PI * 2;
-      const fx = Math.cos(ang) * (OUTER_R + 0.08);
-      const fz = Math.sin(ang) * (OUTER_R + 0.08);
-      plot(fx, floorY, fz, a % 2 === 0 ? "·" : " ", "#1e2228", cosY, sinY, cosP, sinP, scale, cx, cy);
-    }
+    const halfW = cssW / 2, halfH = cssH / 2;
+    const spawnBudget = staticOnly ? 0 : 6;
+    let spawned = 0;
 
-    // Light vector (upper-front-right)
-    const lx = 0.52;
-    const ly = 0.78;
-    const lz = 0.34;
+    for (let row = 0; row < rows; row++) {
+      const v = (halfH - (row + 0.5) * ch) / scale;
+      for (let col = 0; col < cols; col++) {
+        const u = ((col + 0.5) * cw - halfW) / scale;
+        const ox = TX + rX * u + uX * v + cX * 20;
+        const oy = TY + uY * v + cY * 20;
+        const oz = TZ + rZ * u + uZ * v + cZ * 20;
+        const idx = row * cols + col;
 
-    // 2. Render 3 stacked platters (top face + cylindrical outer rim)
-    for (let p = 0; p < PLATTERS; p++) {
-      const py = PLATTER_Y[p];
-      const rimThickness = 0.13;
+        hitT = 1e9; hitMat = 0;
+        // base deck
+        for (let p = 0; p < 3; p++) {
+          cylinder(ox, oy, oz, fX, fY, fZ, 0, 0, R, PY[p] - THICK, PY[p], M_PLATTER_TOP, p);
+        }
+        cylinder(ox, oy, oz, fX, fY, fZ, 0, 0, SPINDLE_R, BASE_Y, TOP + 0.06, M_SPINDLE_TOP, 0);
+        cylinder(ox, oy, oz, fX, fY, fZ, PIVOT_X, PIVOT_Z, PIVOT_R, BASE_Y, TOP + 0.15, M_PIVOT_TOP, 0);
+        box(ox, oy, oz, fX, fY, fZ, PIVOT_X, PIVOT_Z, aCos, aSin, -0.12, ARM_L, TOP + 0.08, TOP + 0.13, -0.08, 0.08, M_ARM);
+        box(ox, oy, oz, fX, fY, fZ, PIVOT_X, PIVOT_Z, aCos, aSin, ARM_L - 0.14, ARM_L + 0.03, TOP + 0.01, TOP + 0.08, -0.06, 0.06, M_HEAD);
 
-      // Top face sectors
-      for (let r = 0; r < TRACKS; r++) {
-        const rn = r / (TRACKS - 1);
-        const radius = INNER_R + rn * (OUTER_R - INNER_R);
-        const ringSamples = Math.max(40, Math.round(SECTORS * (0.9 + rn * 1.45)));
+        if (hitMat === 0) {
+          depthBuf[idx] = 1e9;
+          colBuf[idx] = -1;
+          continue;
+        }
 
-        for (let i = 0; i < ringSamples; i++) {
-          const angLocal = (i / ringSamples) * Math.PI * 2;
-          const s = Math.floor((angLocal / (Math.PI * 2)) * SECTORS) % SECTORS;
-          const ang = angLocal + spinOffset;
+        const diff = Math.max(0, hitNX * lX + hitNY * lY + hitNZ * lZ);
+        const spec = Math.pow(Math.max(0, hitNX * hX + hitNY * hY + hitNZ * hZ), 28);
+        let lum = 0.14 + 0.5 * diff + 0.45 * spec;
+        let tint = T_METAL;
 
-          const cType = cellType[idxCell(p, r, s)];
-          const jitter = cellJitter[idxCell(p, r, s)];
+        if (hitMat === M_PLATTER_TOP) {
+          const r = Math.hypot(hitX, hitZ);
+          const ang = Math.atan2(hitZ, hitX);
+          let local = (ang - spin) % TWO_PI;
+          if (local < 0) local += TWO_PI;
+          const frac = local / TWO_PI;
+          const rn = Math.min(1, Math.max(0, (r - INNER) / (R - INNER)));
+          const tr = Math.min(TRACKS - 1, Math.floor(rn * TRACKS));
+          const s = Math.floor(frac * SECTORS) % SECTORS;
+          const ci = (hitP * TRACKS + tr) * SECTORS + s;
+          const type = cellType[ci];
+          const jit = cellJit[ci];
 
-          // Angular delta from active sweep beam
-          let dAng = Math.abs((((angLocal - sweepAngle) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
-          const nearBeam = dAng < 0.24;
-          const onBeam = dAng < 0.085;
+          // brushed platter: anisotropic radial sheen + concentric grooves
+          const sheen = Math.pow(Math.abs(Math.cos(ang - sheenAng)), 4);
+          const tf = rn * TRACKS - Math.floor(rn * TRACKS);
+          lum = (0.3 + 0.18 * diff + 0.4 * sheen) * (tf < 0.12 ? 0.72 : 1);
+          if (rn > 0.965) lum = Math.max(lum, 0.78);
+          if (r < INNER + 0.04) lum *= 0.6;
+          // occlusion from platter above
+          if (hitP < 2) { lum *= 0.38; if (tint === T_METAL) tint = T_DIM; }
 
-          let yOffset = 0;
-          let tint = "metal";
-          let ch = ".";
-          let lum = 0.45 + Math.cos(ang - 0.6) * 0.22 + (1 - rn) * 0.18;
-
+          const dA = angDist(ang, sweepAng);
           if (stage === 0) {
-            // SCAN: sweep reveals unindexed -> mapped emerald/metal
-            const scanned = angLocal / (Math.PI * 2) <= progress * 1.12 || p === 0 && progress > 0.75;
-            if (onBeam) {
-              ch = "@";
-              tint = "emerald";
-              lum = 0.95;
-              yOffset = 0.03;
-            } else if (nearBeam) {
-              ch = "*";
-              tint = "emerald";
-              lum = 0.72;
-            } else if (scanned) {
-              tint = cType === 1 ? "metal" : "metal";
-              ch = RAMP_SURFACE[Math.min(RAMP_SURFACE.length - 1, Math.floor(lum * 7 + (r % 2)))];
-            } else {
-              tint = "dim";
-              ch = jitter > 0.65 ? ":" : ".";
-              lum = 0.35;
+            const scanned = frac <= progress * 1.04 || progress > 0.97;
+            if (dA > -0.04 && dA < 0.05 && rn > 0.02) {
+              tint = T_EM; lum = 1;
+            } else if (dA < 0 && dA > -0.9) {
+              tint = T_EM; lum = Math.max(lum * 0.6, 0.85 * (1 + dA / 0.9));
+            } else if (!scanned) {
+              tint = T_DIM; lum = lum * 0.9;
             }
           } else if (stage === 1) {
-            // JUNK: flagged junk clusters rise in 3D brass/amber, duplicates glow coral
-            const reveal = Math.min(1, Math.max(0, (progress * 1.45) - (r * 0.05 + jitter * 0.25)));
-            if (cType === 1 && reveal > 0.15) {
-              tint = "brass";
-              yOffset = reveal * (0.09 + jitter * 0.13);
-              ch = RAMP_JUNK[Math.floor(reveal * 3.9)];
-              lum = 0.55 + reveal * 0.42;
-            } else if (cType === 2 && reveal > 0.25) {
-              tint = "dupe";
-              yOffset = reveal * (0.07 + jitter * 0.08);
-              ch = "#";
-              lum = 0.52 + reveal * 0.35;
-            } else if (onBeam) {
-              tint = "brass";
-              ch = "+";
-              lum = 0.82;
+            const reveal = Math.min(1, Math.max(0, progress * 1.5 - (rn * 0.25 + jit * 0.25)));
+            if (type === 1 && reveal > 0.05) {
+              tint = T_BRASS; lum = 0.45 + 0.5 * reveal * (0.7 + 0.3 * jit);
+            } else if (type === 2 && reveal > 0.15) {
+              tint = T_CORAL; lum = 0.42 + 0.45 * reveal;
             } else {
-              tint = "dim";
-              ch = RAMP_SURFACE[Math.min(4, Math.floor(lum * 4.5))];
-              lum = 0.42;
+              lum *= 0.72;
             }
           } else if (stage === 2) {
-            // CLEAN: wave clears junk & duplicates into particles, surface turns emerald clean
-            const cleanWave = (r / TRACKS) * 0.25 + (angLocal / (Math.PI * 2)) * 0.75;
-            const cleaned = cleanWave <= progress * 1.08;
-            if ((cType === 1 || cType === 2) && !cleaned) {
-              tint = cType === 1 ? "brass" : "dupe";
-              yOffset = 0.1 + jitter * 0.1;
-              ch = cType === 1 ? "@" : "#";
-              lum = 0.75;
-            } else if ((cType === 1 || cType === 2) && Math.abs(cleanWave - progress) < 0.06) {
-              tint = "emerald";
-              ch = "*";
-              lum = 0.95;
-              yOffset = 0.05;
-              if (!staticOnly && Math.random() < 0.28) {
-                spawnParticle(
-                  Math.cos(ang) * radius,
-                  py + 0.08,
-                  Math.sin(ang) * radius,
-                  cType === 1 ? "#d99b52" : "#10b981"
-                );
+            const wave = rn * 0.22 + frac * 0.78;
+            const cleaned = wave <= progress * 1.06;
+            if (type !== 0) {
+              if (!cleaned) {
+                tint = type === 1 ? T_BRASS : T_CORAL; lum = 0.72 + 0.2 * jit;
+              } else if (progress * 1.06 - wave < 0.05) {
+                tint = T_EM; lum = 1;
+                if (hitP === 2 && spawned < spawnBudget && Math.random() < 0.08) {
+                  spawned++;
+                  particles.push({
+                    x: hitX, y: hitY + 0.02, z: hitZ,
+                    vx: (Math.random() - 0.5) * 0.3, vy: 0.7 + Math.random() * 0.8, vz: (Math.random() - 0.5) * 0.3,
+                    life: 1, decay: 0.7 + Math.random() * 0.6, brass: type === 1,
+                  });
+                }
+              } else {
+                tint = T_EM; lum = 0.35 + 0.25 * lum;
               }
-            } else if (onBeam) {
-              tint = "emerald";
-              ch = "@";
-              lum = 0.95;
-              yOffset = 0.025;
-            } else if (cleaned) {
-              tint = "emerald";
-              ch = RAMP_CLEAN[Math.min(RAMP_CLEAN.length - 1, Math.floor(lum * 4.2))];
-              lum = 0.48 + lum * 0.3;
-            } else {
-              tint = "metal";
-              ch = RAMP_SURFACE[Math.min(6, Math.floor(lum * 5.5))];
             }
           } else {
-            // VAULT: calm, verified lattice with pulsing ring
-            const pulse = Math.sin(globalTime * 2.2 - rn * 5.0);
-            if (pulse > 0.72) {
-              tint = "emerald";
-              ch = "+";
-              lum = 0.85;
-            } else if (r === TRACKS - 1 || r === 0) {
-              tint = "emerald";
-              ch = "=";
-              lum = 0.65;
-            } else {
-              tint = pulse > 0.15 ? "emerald" : "metal";
-              ch = RAMP_SURFACE[Math.min(6, Math.floor(lum * 5.2))];
-              lum = 0.42 + (pulse > 0.15 ? 0.24 : 0.08);
-            }
+            const pulse = Math.sin(globalTime * 2.4 - rn * 7);
+            if (pulse > 0.82) { tint = T_EM; lum = 0.55 + 0.4 * (pulse - 0.82) / 0.18; }
           }
-
-          // Subtle bevel on outer ring edge
-          if (r === TRACKS - 1 && stage !== 1 && !onBeam) {
-            ch = "=";
-            lum = Math.max(lum, 0.68);
-          }
-
-          const x = Math.cos(ang) * radius;
-          const z = Math.sin(ang) * radius;
-          plot(x, py + yOffset, z, ch, lumColor(lum, tint), cosY, sinY, cosP, sinP, scale, cx, cy);
+        } else if (hitMat === M_PLATTER_RIM) {
+          lum = 0.16 + 0.55 * diff + 0.55 * spec;
+          if (hitP < 2) lum *= 0.85;
+          if (stage === 3 && hitP === 2) tint = T_EM;
+        } else if (hitMat === M_SPINDLE_TOP) {
+          const r = Math.hypot(hitX, hitZ);
+          lum = r < 0.1 ? 0.55 : 0.82 + 0.1 * Math.cos(r * 60);
+          if (r < 0.05) { tint = stage === 1 ? T_BRASS : T_EM; lum = 1; }
+        } else if (hitMat === M_SPINDLE_SIDE) {
+          lum = 0.2 + 0.55 * diff + 0.5 * spec;
+        } else if (hitMat === M_PIVOT_TOP) {
+          lum = 0.8;
+        } else if (hitMat === M_PIVOT_SIDE) {
+          lum = 0.25 + 0.5 * diff + 0.4 * spec;
+        } else if (hitMat === M_ARM) {
+          lum = hitNY > 0.5 ? 0.95 : 0.35 + 0.5 * diff + 0.4 * spec;
+        } else if (hitMat === M_HEAD) {
+          tint = stage === 1 ? T_BRASS : T_EM;
+          lum = 0.75 + 0.25 * diff;
+        } else if (hitMat === M_BASE_TOP) {
+          tint = T_DIM;
+          // faint machined grid on the deck
+          const gx = Math.abs((hitX * 4) % 1), gz = Math.abs((hitZ * 4) % 1);
+          lum = hitNY > 0.5 ? (gx < 0.08 || gz < 0.08 ? 0.62 : 0.34) : 0.22 + 0.4 * diff;
         }
-      }
 
-      // Cylindrical outer rim
-      const rimSteps = 140;
-      for (let i = 0; i < rimSteps; i++) {
-        const ang = (i / rimSteps) * Math.PI * 2 + spinOffset;
-        const nx = Math.cos(ang);
-        const nz = Math.sin(ang);
-        const dot = Math.max(0.12, nx * lx + nz * lz);
-        const rimCh = RAMP_RIM[Math.min(RAMP_RIM.length - 1, Math.floor(dot * (RAMP_RIM.length - 1)))];
-        const rimTint = p === PLATTERS - 1 && stage === 3 ? "emerald" : "metal";
-        for (let k = 0; k < 2; k++) {
-          const ry = py - k * rimThickness;
-          plot(nx * OUTER_R, ry, nz * OUTER_R, rimCh, lumColor(dot * 0.95, rimTint), cosY, sinY, cosP, sinP, scale, cx, cy);
+        if (hitP < 2 && hitMat === M_PLATTER_TOP && tint !== T_DIM) lum *= 1; // stage tints keep colour
+        lumBuf[idx] = Math.min(1, Math.max(0.16, lum));
+        tintBuf[idx] = tint;
+        colBuf[idx] = 0;
+        depthBuf[idx] = hitT;
+      }
+    }
+
+    // Contour pass: brighten silhouettes and depth breaks so the form reads crisply
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const idx = row * cols + col;
+        if (colBuf[idx] === -1) continue;
+        const d = depthBuf[idx];
+        let edge = false;
+        if (col + 1 < cols && (colBuf[idx + 1] === -1 || Math.abs(depthBuf[idx + 1] - d) > 0.22)) edge = true;
+        else if (col > 0 && (colBuf[idx - 1] === -1 || Math.abs(depthBuf[idx - 1] - d) > 0.22)) edge = true;
+        else if (row + 1 < rows && (colBuf[idx + cols] === -1 || Math.abs(depthBuf[idx + cols] - d) > 0.22)) edge = true;
+        else if (row > 0 && (colBuf[idx - cols] === -1 || Math.abs(depthBuf[idx - cols] - d) > 0.22)) edge = true;
+        let lum = lumBuf[idx];
+        let tint = tintBuf[idx];
+        if (edge) {
+          // only the nearer side of a depth break gets the outline
+          lum = Math.max(lum, 0.8);
+          if (tint === T_DIM) tint = T_METAL;
         }
+        const level = Math.min(LEVELS - 1, Math.floor(lum * LEVELS));
+        const ci = tint * LEVELS + level;
+        charBuf[idx] = RAMP[Math.max(1, Math.round(lum * RL))];
+        colBuf[idx] = ci;
+        buckets[ci].push(idx);
       }
     }
 
-    // 3. Central spindle column
-    const spindleTop = PLATTER_Y[PLATTERS - 1] + 0.22;
-    const spindleBot = PLATTER_Y[0] - 0.16;
-    for (let y = spindleBot; y <= spindleTop; y += 0.08) {
-      for (let i = 0; i < 20; i++) {
-        const ang = (i / 20) * Math.PI * 2;
-        const nx = Math.cos(ang);
-        const nz = Math.sin(ang);
-        const dot = Math.max(0.2, nx * lx + nz * lz + 0.15);
-        plot(nx * 0.26, y, nz * 0.26, dot > 0.65 ? "#" : "=", lumColor(dot, "metal"), cosY, sinY, cosP, sinP, scale, cx, cy);
-      }
-    }
-    // Top cap LED dot on spindle
-    plot(0, spindleTop + 0.04, 0, "●", stage === 1 ? "#f3c782" : "#34d399", cosY, sinY, cosP, sinP, scale, cx, cy);
-
-    // 4. Actuator read/write arm reaching over top platter
-    const armAngle = -0.35 + Math.sin(globalTime * (stage === 0 ? 2.4 : stage === 2 ? 1.8 : 0.7)) * 0.34;
-    const pivotX = OUTER_R + 0.42;
-    const pivotZ = 0.72;
-    const armY = PLATTER_Y[PLATTERS - 1] + 0.18;
-    const tipR = 0.78 + Math.sin(globalTime * 1.9) * 0.38;
-    const tipX = Math.cos(armAngle) * tipR;
-    const tipZ = Math.sin(armAngle) * tipR;
-
-    // Arm base pillar
-    for (let y = PLATTER_Y[0] - 0.12; y <= armY + 0.04; y += 0.09) {
-      plot(pivotX, y, pivotZ, "█", "#6e727a", cosY, sinY, cosP, sinP, scale, cx, cy);
-    }
-    // Arm boom segments
-    for (let t = 0; t <= 1; t += 0.04) {
-      const ax = pivotX + (tipX - pivotX) * t;
-      const az = pivotZ + (tipZ - pivotZ) * t;
-      plot(ax, armY, az, t > 0.88 ? "=" : "-", t > 0.88 ? "#6ee7b7" : "#dcdcd8", cosY, sinY, cosP, sinP, scale, cx, cy);
-    }
-    // Glowing read/sweep head at tip
-    plot(tipX, armY - 0.06, tipZ, "@", stage === 1 ? "#f3c782" : "#34d399", cosY, sinY, cosP, sinP, scale, cx, cy);
-    plot(tipX, PLATTER_Y[PLATTERS - 1] + 0.04, tipZ, "↓", stage === 1 ? "#d99b52" : "#10b981", cosY, sinY, cosP, sinP, scale, cx, cy);
-
-    // 5. Cleanup particles drifting upward
+    // Particles (projected orthographically, depth-tested against the ray buffer)
     for (let i = particles.length - 1; i >= 0; i--) {
       const pt = particles[i];
       if (!staticOnly) {
-        pt.x += pt.vx * dt;
-        pt.y += pt.vy * dt;
-        pt.z += pt.vz * dt;
+        pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.z += pt.vz * dt;
         pt.life -= pt.decay * dt;
-        if (pt.life <= 0) {
-          particles.splice(i, 1);
-          continue;
-        }
+        if (pt.life <= 0) { particles.splice(i, 1); continue; }
       }
-      const alphaColor = pt.life > 0.55 ? pt.color : "#3b424c";
-      plot(pt.x, pt.y, pt.z, pt.ch, alphaColor, cosY, sinY, cosP, sinP, scale, cx, cy);
+      const px = pt.x - TX, py = pt.y - TY, pz = pt.z - TZ;
+      const su = px * rX + pz * rZ;
+      const sv = px * uX + py * uY + pz * uZ;
+      const col = Math.floor((su * scale + halfW) / cw);
+      const row = Math.floor((halfH - sv * scale) / ch);
+      if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+      const idx = row * cols + col;
+      const t = 20 - (px * cX + py * cY + pz * cZ);
+      if (t >= depthBuf[idx]) continue;
+      const level = Math.min(LEVELS - 1, Math.floor((0.45 + 0.55 * pt.life) * LEVELS));
+      const ci = (pt.brass ? T_BRASS : T_EM) * LEVELS + level;
+      charBuf[idx] = pt.life > 0.6 ? "*" : pt.life > 0.3 ? "+" : ".";
+      depthBuf[idx] = t;
+      buckets[ci].push(idx);
+      colBuf[idx] = ci;
     }
 
-    // Draw ASCII buffer to canvas
-    ctx.fillStyle = "#0e0f11";
-    ctx.fillRect(0, 0, cssW, cssH);
-
-    // Subtle radial vignette behind disk center
-    const grad = ctx.createRadialGradient(cx, cy, scale * 0.12, cx, cy, scale * 1.45);
-    grad.addColorStop(0, stage === 1 ? "rgba(217, 155, 82, 0.085)" : "rgba(16, 185, 129, 0.08)");
-    grad.addColorStop(1, "rgba(14, 15, 17, 0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, cssW, cssH);
-
-    for (let r = 0; r < rows; r++) {
-      const py = (r + 0.5) * charH;
-      const rowOff = r * cols;
-      for (let c = 0; c < cols; c++) {
-        const ch = chbuf[rowOff + c];
-        if (ch === " ") continue;
-        ctx.fillStyle = clbuf[rowOff + c];
-        ctx.fillText(ch, (c + 0.5) * charW, py);
+    // Draw (batched by colour)
+    ctx.clearRect(0, 0, cssW, cssH);
+    for (let ci = 0; ci < buckets.length; ci++) {
+      const b = buckets[ci];
+      if (!b.length) continue;
+      ctx.fillStyle = PALETTE[ci];
+      for (let j = 0; j < b.length; j++) {
+        const idx = b[j];
+        if (colBuf[idx] !== ci) continue; // overwritten by a particle
+        const row = (idx / cols) | 0;
+        const col = idx - row * cols;
+        ctx.fillText(charBuf[idx], (col + 0.5) * cw, (row + 0.5) * ch);
       }
     }
 
@@ -570,56 +532,39 @@
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
-
     if (!paused) {
       globalTime += dt;
       stageTime += dt * 1000;
-      if (autoCycle && stageTime >= STAGES[stage].duration) {
-        stage = (stage + 1) % STAGES.length;
-        stageTime = 0;
-        if (readoutEl) readoutEl.textContent = STAGES[stage].readout;
-        if (captionEl) captionEl.textContent = STAGES[stage].caption;
-        tabs.forEach((tab, i) => {
-          tab.classList.toggle("active", i === stage);
-          tab.setAttribute("aria-selected", i === stage ? "true" : "false");
-        });
-      }
+      if (autoCycle && stageTime >= STAGES[stage].duration) setStage(stage + 1, false);
     }
-
-    renderFrame(dt, false);
-    if (!reduced) {
-      requestAnimationFrame(loop);
-    }
+    render(dt, false);
+    requestAnimationFrame(loop);
   }
 
-  // Event bindings
   tabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      setStage(Number(tab.getAttribute("data-stage")), true);
-      autoCycle = true; // Resume cycle after user jumps so animation stays alive
-    });
+    tab.addEventListener("click", () => setStage(Number(tab.getAttribute("data-stage")), true));
   });
 
   canvas.addEventListener("pointerdown", (e) => {
     dragging = true;
-    lastPointerX = e.clientX;
-    lastPointerY = e.clientY;
+    lastPX = e.clientX;
+    lastPY = e.clientY;
     canvas.setPointerCapture(e.pointerId);
     canvas.classList.add("dragging");
   });
-
   canvas.addEventListener("pointermove", (e) => {
     if (!dragging) return;
-    const dx = e.clientX - lastPointerX;
-    const dy = e.clientY - lastPointerY;
-    lastPointerX = e.clientX;
-    lastPointerY = e.clientY;
-    targetYaw += dx * 0.009;
-    targetPitch = Math.max(0.28, Math.min(1.22, targetPitch + dy * 0.007));
+    const dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+    lastPX = e.clientX;
+    lastPY = e.clientY;
+    targetYaw += dx * 0.01;
+    targetPitch = Math.max(0.25, Math.min(1.3, targetPitch + dy * 0.008));
+    if (reduced) { yaw = targetYaw; pitch = targetPitch; render(0, true); }
   });
-
   function endDrag() {
+    if (!dragging) return;
     dragging = false;
+    userYawOffset = targetYaw - homeYaw;
     canvas.classList.remove("dragging");
   }
   canvas.addEventListener("pointerup", endDrag);
@@ -629,23 +574,25 @@
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
     if (e.key === "ArrowRight") setStage(stage + 1, true);
     if (e.key === "ArrowLeft") setStage(stage - 1, true);
-    if (e.key === " ") {
+    if (e.key === " " && e.target === document.body) {
+      e.preventDefault();
       paused = !paused;
-      if (statusDotEl) statusDotEl.classList.toggle("paused", paused);
     }
   });
 
   window.addEventListener("resize", () => {
     resize();
-    renderFrame(0.016, reduced);
+    render(0, true);
   });
 
-  // Initialize
   resize();
   setStage(0, false);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => { resize(); render(0, true); });
+  }
   if (reduced) {
-    stageTime = STAGES[0].duration * 0.62;
-    renderFrame(0.016, true);
+    stageTime = STAGES[0].duration * 0.6;
+    render(0, true);
   } else {
     requestAnimationFrame(loop);
   }
