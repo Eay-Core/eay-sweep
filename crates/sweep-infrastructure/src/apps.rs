@@ -26,6 +26,7 @@ fn dir_size_or_file(path: &Path) -> u64 {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

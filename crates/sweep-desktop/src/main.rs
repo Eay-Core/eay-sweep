@@ -8,6 +8,7 @@ mod worker;
 use eayui_core::app::{EayApp, run_app};
 use eayui_core::{ActionId, ColorRole, EayTheme, NodeId, Rgba, UiArena};
 
+#[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/eay-sweep-mark-256.png");
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1361,12 +1362,7 @@ impl SweepApp {
                 }
             }
             ACT_INDEX_REFRESH => {
-                let target = if self.page == PAGE_EXPLORER {
-                    self.root.clone()
-                } else {
-                    self.root.clone()
-                };
-                self.worker.index_folder(target, true);
+                self.worker.index_folder(self.root.clone(), true);
             }
             ACT_INDEX_CANCEL => self.worker.cancel_index(&self.root),
             ACT_FILES_CLEAR_QUERY => self.files_query.clear(),
@@ -1393,17 +1389,17 @@ impl SweepApp {
                 }
             }
             ACT_EXPLORER_OPEN_FILE => {
-                if let Some(entry) = self.explorer_selected_entry() {
-                    if let Err(e) = open_path(&entry.path) {
-                        self.worker.notify("Could not open", e, false);
-                    }
+                if let Some(entry) = self.explorer_selected_entry()
+                    && let Err(e) = open_path(&entry.path)
+                {
+                    self.worker.notify("Could not open", e, false);
                 }
             }
             ACT_EXPLORER_REVEAL => {
-                if let Some(entry) = self.explorer_selected_entry() {
-                    if let Err(e) = reveal_in_file_manager(&entry.path) {
-                        self.worker.notify("Could not reveal", e, false);
-                    }
+                if let Some(entry) = self.explorer_selected_entry()
+                    && let Err(e) = reveal_in_file_manager(&entry.path)
+                {
+                    self.worker.notify("Could not reveal", e, false);
                 }
             }
             ACT_EXPLORER_COPY_PATH => {
@@ -1473,10 +1469,10 @@ impl SweepApp {
                 }
             }
             a if a >= ACT_PALETTE_REVEAL_BASE => {
-                if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_REVEAL_BASE)) {
-                    if let Err(e) = reveal_in_file_manager(&entry.path) {
-                        self.worker.notify("Could not reveal", e, false);
-                    }
+                if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_REVEAL_BASE))
+                    && let Err(e) = reveal_in_file_manager(&entry.path)
+                {
+                    self.worker.notify("Could not reveal", e, false);
                 }
             }
             a if a >= ACT_EXPLORER_DRILL_BASE => {

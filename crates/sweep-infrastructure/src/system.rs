@@ -211,6 +211,7 @@ pub fn is_protected_process(pid: u32, self_pid: u32, name: &str) -> bool {
         .any(|p| lower == *p || lower.starts_with(p))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn parse_lsof_ports(output: &str) -> Vec<ListeningPort> {
     let mut seen = HashSet::new();
     let mut ports = Vec::new();
