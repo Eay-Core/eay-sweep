@@ -233,36 +233,104 @@ p code, td code, .ledger code {
   font-weight: 500;
 }
 
-/* Anatomy Plate customization */
+/* 3D ASCII Disk Sweep Plate */
 .hero-rig .iso-figure {
   margin: 0;
 }
 
-.hero-rig .iso-plate {
-  padding: 44px 16px 46px;
-  background: var(--surface);
+.hero-rig .iso-plate.ascii-plate {
+  position: relative;
+  padding: 0;
+  background: #0e0f11;
   box-shadow: 0 0 0 1px var(--line-strong);
-  --anatomy-card: var(--surface);
-  --anatomy-paper: var(--surface);
-  --anatomy-hi: #dcdcd8;
-  --anatomy-mid: #6e727a;
-  --anatomy-lo: #3b3e45;
-  --anatomy-faint: #25272c;
-  --anatomy-lit: #10b981;
-  --anatomy-dot: #10b981;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.rig-carriage {
-  transition: transform 520ms cubic-bezier(0.32, 0.72, 0, 1);
+.hero-rig .iso-plate-corner {
+  z-index: 4;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  color: var(--ink-3);
 }
 
-.rig-bay {
-  cursor: pointer;
-  transition: opacity 260ms ease;
+.hero-rig .iso-plate-corner[data-corner="readout"] {
+  color: var(--ink-2);
 }
 
-.rig-bay.dimmed {
-  opacity: 0.5;
+.ascii-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 7px;
+  vertical-align: middle;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+  transition: background 200ms ease, box-shadow 200ms ease;
+}
+
+.ascii-dot.brass {
+  background: var(--brass);
+  box-shadow: 0 0 8px rgba(217, 155, 82, 0.7);
+}
+
+.ascii-dot.paused {
+  background: var(--ink-3);
+  box-shadow: none;
+}
+
+.ascii-viewport {
+  position: relative;
+  width: 100%;
+  height: 368px;
+  padding-top: 30px;
+  background: #0e0f11;
+}
+
+#ascii-disk-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+#ascii-disk-canvas.dragging {
+  cursor: grabbing;
+}
+
+.ascii-telemetry {
+  padding: 0 14px 36px;
+  background: #0e0f11;
+}
+
+.ascii-telemetry-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+
+.ascii-progress-track {
+  width: 100%;
+  height: 2px;
+  background: #1f2228;
+  overflow: hidden;
+}
+
+.ascii-progress-bar {
+  height: 100%;
+  width: 12%;
+  background: var(--accent);
+  transition: background 200ms ease;
 }
 
 .rig-controls {
