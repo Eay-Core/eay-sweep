@@ -28,11 +28,8 @@ impl JsonRulesRepo {
     }
 
     pub fn save(&self, rules: &[AutomationRule]) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let json = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
-        fs::write(&self.path, json).map_err(|e| e.to_string())
+        let json = serde_json::to_vec_pretty(rules).map_err(|e| e.to_string())?;
+        crate::fs_util::write_atomic(&self.path, &json).map_err(|e| e.to_string())
     }
 }
 

@@ -22,10 +22,7 @@ const INSPECTOR_W: f32 = 300.0;
 pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let index_state = app.worker.index_state(&app.root);
-    let covering = app
-        .worker
-        .index_covering(&app.explorer_dir)
-        .or_else(|| app.worker.index_covering(&app.root));
+    let covering = app.worker.index_covering(&app.explorer_dir);
 
     let Some(idx) = covering else {
         let intro = format!(

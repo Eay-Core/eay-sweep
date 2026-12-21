@@ -136,7 +136,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "sweep_inspect_metadata",
-            "description": "Read-only file metadata inspection (size, modified time, type).",
+            "description": "Read-only file metadata inspection (size, modified time, type, photo capture date from EXIF).",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -258,7 +258,8 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
                 "is_dir": meta.is_dir(),
                 "is_file": meta.is_file(),
                 "bytes": meta.len(),
-                "modified_unix": modified
+                "modified_unix": modified,
+                "photo_taken": sweep_infrastructure::metadata::photo_taken(path)
             }))
         }
         "sweep_find_stale_repos" => {

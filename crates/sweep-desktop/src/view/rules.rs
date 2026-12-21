@@ -123,7 +123,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         })
         .collect();
 
-    let auto_badge = match (app.rule_auto_check, app.worker.auto_rule_matches()) {
+    let auto_badge = match (app.prefs.rule_auto_check, app.worker.auto_rule_matches()) {
         (true, Some(n)) => ui!(arena, t =>
             Badge(format!("Dry-run: {}", plural(n as u64, "match")), tone: if n > 0 { BadgeTone::Warning } else { BadgeTone::Success })
         ),
@@ -132,7 +132,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     };
     let auto_toggle = ui!(arena, t =>
         Button(
-            if app.rule_auto_check { "Stop auto-check" } else { "Auto-check (5m)" },
+            if app.prefs.rule_auto_check { "Stop auto-check" } else { "Auto-check (5m)" },
             variant: ButtonVariant::Outline,
             size: ControlSize::Sm,
             on_click: msg(ACT_RULE_AUTO_TOGGLE),
@@ -154,7 +154,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         arena,
         t,
         "Saved cleanup rules",
-        "Auto-check runs read-only dry runs every 5 minutes without modifying disk. Preview opens steps in AI Organize.",
+        "Auto-check runs read-only dry runs every 5 minutes (remembered across launches) and shows a notification when new files match. It never modifies disk. Preview opens steps in AI Organize.",
         Some(header_actions),
         list,
     );

@@ -118,7 +118,7 @@ pub fn draft_eay_core_plan(
 
     let system = "You are eay-sweep's storage organizer. Reply with ONLY valid JSON matching ActionPlan: \
 {\"plan_id\":\"<uuid>\",\"summary\":\"...\",\"estimated_reclaimed_bytes\":0,\"steps\":[{\"step_id\":\"<uuid>\",\"operation\":\"MOVE|RENAME|TRASH|ARCHIVE_ZIP\",\"source_path\":\"...\",\"destination_path\":\"...|null\",\"risk_level\":\"SAFE|CAUTION\",\"reason\":\"...\"}]}. \
-Never invent paths not listed. Never target system or credential folders.";
+When sorting by date prefer \"photo taken\" over \"modified\". Never invent paths not listed. Never target system or credential folders.";
 
     let user = format!(
         "Folder: {}\nFiles:\n{}\n\nRequest: {}",
@@ -321,7 +321,18 @@ fn summarize_top_level(folder: &Path) -> Result<String, String> {
         if !meta.is_file() {
             continue;
         }
-        lines.push(format!("{} ({} bytes)", p.display(), meta.len()));
+        let mut line = format!("{} ({} bytes", p.display(), meta.len());
+        if let Some(t) = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        {
+            line += &format!(", modified {}", crate::metadata::ymd(t.as_secs() as i64));
+        }
+        if let Some(taken) = crate::metadata::photo_taken(&p) {
+            line += &format!(", photo taken {taken}");
+        }
+        lines.push(line + ")");
     }
     Ok(lines.join("\n"))
 }

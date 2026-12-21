@@ -16,6 +16,8 @@ pub struct Preferences {
     pub toast_secs: u64,
     /// Quietly check GitHub Releases for a newer version on app startup.
     pub auto_check_updates: bool,
+    /// Dry-run the cleanup rules every few minutes and toast when new files match.
+    pub rule_auto_check: bool,
 }
 
 impl Default for Preferences {
@@ -25,6 +27,7 @@ impl Default for Preferences {
             notify_on_clean: true,
             toast_secs: 6,
             auto_check_updates: true,
+            rule_auto_check: false,
         }
     }
 }
@@ -44,11 +47,8 @@ impl Preferences {
         let Some(p) = path else {
             return;
         };
-        if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(p, json);
+            let _ = sweep_infrastructure::fs_util::write_atomic(p, &json);
         }
     }
 }

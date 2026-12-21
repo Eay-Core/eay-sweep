@@ -37,11 +37,8 @@ pub fn save_targets(path: Option<&Path>, targets: &[BackupTargetConfig]) {
     let Some(p) = path else {
         return;
     };
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_vec_pretty(targets) {
-        let _ = fs::write(p, json);
+        let _ = crate::fs_util::write_atomic(p, &json);
     }
 }
 
@@ -59,11 +56,8 @@ pub fn save_backup_history(path: Option<&Path>, records: &[BackupRecord]) {
     let Some(p) = path else {
         return;
     };
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_vec_pretty(records) {
-        let _ = fs::write(p, json);
+        let _ = crate::fs_util::write_atomic(p, &json);
     }
 }
 
@@ -468,7 +462,14 @@ fn unique_dest_path(base: &Path) -> PathBuf {
         .unwrap_or_default();
     let parent = base.parent().unwrap_or_else(|| Path::new("."));
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    parent.join(format!("{stem}-{stamp}{ext}"))
+    // Two backups in the same second must not share a name, or the second overwrites the first.
+    (1..)
+        .map(|n| match n {
+            1 => parent.join(format!("{stem}-{stamp}{ext}")),
+            n => parent.join(format!("{stem}-{stamp}-{n}{ext}")),
+        })
+        .find(|p| !p.exists())
+        .expect("unbounded range always yields a free name")
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -902,5 +903,45 @@ mod tests {
         assert_eq!(fs::read(&src).unwrap(), b"hello cloud backup");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn repeated_backups_in_the_same_second_never_overwrite() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/sweep-backup-uniq-{}", Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let target = base.join("a.txt");
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..4 {
+            let p = unique_dest_path(&target);
+            assert!(!p.exists(), "{} already exists", p.display());
+            fs::write(&p, [i]).unwrap();
+            assert!(seen.insert(p));
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn offload_keeps_source_when_upload_fails() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/sweep-backup-fail-{}", Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("keep.txt");
+        fs::write(&src, b"precious").unwrap();
+        let cfg = BackupTargetConfig {
+            id: Uuid::new_v4(),
+            name: "Missing drive".into(),
+            target: BackupTarget::LocalFolder {
+                path: base.join("unplugged-drive"),
+            },
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let res = rt.block_on(run_backup(&cfg, &src, BackupMode::Offload, false));
+        let still_there = fs::read(&src).ok();
+        let _ = fs::remove_dir_all(&base);
+        assert!(res.is_err());
+        assert_eq!(still_there.as_deref(), Some(&b"precious"[..]));
     }
 }

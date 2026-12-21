@@ -249,9 +249,21 @@ fn current_macos_app_bundle() -> Option<PathBuf> {
     }
 }
 
+/// A helper process that never flashes a console window on Windows (the release app has none).
+fn quiet(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 fn fetch_text(url: &str, current_version: &str) -> Result<String, String> {
     let ua = format!("eay-sweep/{current_version}");
-    let out = Command::new("curl")
+    let out = quiet("curl")
         .args([
             "-fsSL",
             "--max-time",
@@ -273,7 +285,7 @@ fn fetch_text(url: &str, current_version: &str) -> Result<String, String> {
 
 fn download_file(url: &str, dest: &Path, current_version: &str) -> Result<(), String> {
     let ua = format!("eay-sweep/{current_version}");
-    let out = Command::new("curl")
+    let out = quiet("curl")
         .args([
             "-fsSL",
             "--max-time",
@@ -296,7 +308,7 @@ fn download_file(url: &str, dest: &Path, current_version: &str) -> Result<(), St
 fn sha256_file(path: &Path) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        let out = Command::new("certutil")
+        let out = quiet("certutil")
             .args(["-hashfile"])
             .arg(path)
             .arg("SHA256")

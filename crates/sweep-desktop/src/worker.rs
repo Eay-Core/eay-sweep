@@ -43,6 +43,64 @@ pub struct ScanStats {
     pub peak_rate: f64,
 }
 
+/// How a finished scan went, kept so the Overview can show it after the live view is gone.
+#[derive(Debug, Clone)]
+pub struct ScanRun {
+    pub entries: u64,
+    pub elapsed: std::time::Duration,
+    pub avg_rate: f64,
+    pub peak_rate: f64,
+    /// Entries/sec sampled about every 0.3 s while the scan was on screen (at most [`SPEED_SAMPLES`]).
+    pub speed: Vec<f32>,
+}
+
+/// Cap on [`ScanRun::speed`]; older samples are merged pairwise when it fills up.
+pub const SPEED_SAMPLES: usize = 120;
+
+/// A speed curve of at most [`SPEED_SAMPLES`] points, each averaging the same number of raw
+/// samples: when full, neighbours merge and the bucket size doubles, so it spans the whole scan.
+#[derive(Default)]
+struct SpeedSeries {
+    points: Vec<f32>,
+    /// Raw samples per point.
+    stride: usize,
+    acc: f32,
+    n: usize,
+}
+
+impl SpeedSeries {
+    fn push(&mut self, v: f32) {
+        self.stride = self.stride.max(1);
+        self.acc += v;
+        self.n += 1;
+        if self.n < self.stride {
+            return;
+        }
+        if self.points.len() >= SPEED_SAMPLES {
+            self.points = self
+                .points
+                .chunks(2)
+                .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+                .collect();
+            self.stride *= 2;
+            if self.n < self.stride {
+                return; // keep filling the now larger bucket
+            }
+        }
+        self.points.push(self.acc / self.n as f32);
+        self.acc = 0.0;
+        self.n = 0;
+    }
+
+    /// The curve including the partly filled last bucket.
+    fn finish(mut self) -> Vec<f32> {
+        if self.n > 0 {
+            self.points.push(self.acc / self.n as f32);
+        }
+        self.points
+    }
+}
+
 /// What the UI shows for one folder. A snapshot: holding it never blocks the worker.
 #[derive(Clone)]
 pub enum RootState {
@@ -73,6 +131,7 @@ enum Job {
         last_sample_entries: u64,
         current_rate: f64,
         peak_rate: f64,
+        speed: SpeedSeries,
     },
     Cleaning {
         started: Instant,
@@ -89,6 +148,7 @@ enum Outcome {
 struct Shared {
     jobs: HashMap<PathBuf, Job>,
     results: HashMap<PathBuf, Outcome>,
+    runs: HashMap<PathBuf, Arc<ScanRun>>,
     dup_jobs: HashMap<PathBuf, dupes::DupJob>,
     dup_results: HashMap<PathBuf, dupes::DupOutcome>,
     files_jobs: HashMap<PathBuf, files::FilesJob>,
@@ -96,6 +156,8 @@ struct Shared {
     index_jobs: HashMap<PathBuf, index::IndexJob>,
     index_results: HashMap<PathBuf, index::IndexOutcome>,
     index_cache_path: Option<PathBuf>,
+    /// Duplicate-search hash cache, shared by every search.
+    hasher: Option<Arc<sweep_infrastructure::hasher::CachedHasher>>,
     update_status: sweep_domain::entities::updater::UpdateStatus,
     update_dismissed: bool,
     notify_on_scan: bool,
@@ -143,6 +205,7 @@ impl Worker {
                     last_sample_entries,
                     current_rate,
                     peak_rate,
+                    speed,
                 }),
                 None,
             ) => {
@@ -155,6 +218,7 @@ impl Worker {
                     *current_rate = delta as f64 / dt;
                     *last_sample_at = Instant::now();
                     *last_sample_entries = entries;
+                    speed.push(*current_rate as f32);
                     if *current_rate > *peak_rate {
                         *peak_rate = *current_rate;
                     }
@@ -187,6 +251,11 @@ impl Worker {
     /// Folders with a scan or clean in progress.
     pub fn running(&self) -> Vec<PathBuf> {
         lock(&self.shared).jobs.keys().cloned().collect()
+    }
+
+    /// Stats of the last finished scan of `root`, if one finished this session.
+    pub fn last_run(&self, root: &Path) -> Option<Arc<ScanRun>> {
+        lock(&self.shared).runs.get(root).cloned()
     }
 
     pub fn has_result(&self, root: &Path) -> bool {
@@ -233,6 +302,7 @@ impl Worker {
                 last_sample_entries: 0,
                 current_rate: 0.0,
                 peak_rate: 0.0,
+                speed: SpeedSeries::default(),
             };
             s.jobs.insert(root.clone(), job);
         }
@@ -240,9 +310,29 @@ impl Worker {
         std::thread::spawn(move || {
             let outcome = run(analyze(&root, &scanner)).unwrap_or_else(|e| Err(e.to_string()));
             let mut s = lock(&shared);
-            s.jobs.remove(&root);
+            let job = s.jobs.remove(&root);
             let outcome = match outcome {
                 Ok(report) => {
+                    if let Some(Job::Scanning {
+                        started,
+                        peak_rate,
+                        speed,
+                        ..
+                    }) = job
+                    {
+                        let entries = scanner.progress.load(Ordering::Relaxed);
+                        let elapsed = started.elapsed();
+                        let avg_rate = entries as f64 / elapsed.as_secs_f64().max(0.05);
+                        let run = ScanRun {
+                            entries,
+                            elapsed,
+                            avg_rate,
+                            // Short scans may finish before the first 0.3 s sample.
+                            peak_rate: peak_rate.max(avg_rate),
+                            speed: speed.finish(),
+                        };
+                        s.runs.insert(root.clone(), Arc::new(run));
+                    }
                     if s.notify_on_scan {
                         let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
                         let label = root.file_name().map_or_else(
@@ -460,6 +550,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_samples_stay_capped_and_span_the_whole_scan() {
+        let mut s = SpeedSeries::default();
+        for i in 0..1000 {
+            s.push(i as f32);
+        }
+        let v = s.finish();
+        assert!(v.len() <= SPEED_SAMPLES + 1);
+        assert!(v.len() > SPEED_SAMPLES / 2);
+        // Early samples merged, not dropped: the series still starts near 0 and ends near 999.
+        assert!(v[0] < 20.0, "{}", v[0]);
+        assert!(*v.last().unwrap() > 980.0, "{}", v.last().unwrap());
+    }
 
     fn wait_idle(w: &Worker) {
         for _ in 0..500 {

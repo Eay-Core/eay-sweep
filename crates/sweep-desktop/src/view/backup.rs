@@ -78,6 +78,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     ])
     .size(ControlSize::Sm)
     .build(arena, t);
+    let no_target = app.backup_active_target.is_none();
     let options_body = ui!(arena, t =>
         Row(w_full, gap: t.space.md, items_center, wrap, children: [
             mode_toggle,
@@ -94,11 +95,19 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 variant: ButtonVariant::Primary,
                 size: ControlSize::Sm,
                 leading_icon: IconKind::CloudUpload,
-                disabled: app.backup_active_target.is_none(),
+                disabled: no_target,
                 on_click: msg(ACT_BACKUP_RUN_ROOT),
             ),
         ])
     );
+    let options_body = if no_target {
+        ui!(arena, t => Column(w_full, gap: t.space.xs, children: [
+            options_body,
+            Text("Add a backup target first (Set up backup storage), then pick it with Use.", size: t.type_scale.caption, color: c.warning),
+        ]))
+    } else {
+        options_body
+    };
     let options_card = kit::panel(
         arena,
         t,
@@ -178,6 +187,10 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
 
     let fields = match app.backup_form_kind {
         TargetFormKind::Local => {
+            let browse = ui!(arena, t =>
+                Button("Choose folder…", variant: ButtonVariant::Outline, size: ControlSize::Sm,
+                    leading_icon: IconKind::FolderOpen, on_click: msg(ACT_BACKUP_PICK_LOCAL))
+            );
             let p_in = TextInput::new(app.backup_local_path.as_str())
                 .placeholder(
                     "Folder path (e.g. /Volumes/Backup or ~/Library/CloudStorage/GoogleDrive-...)",
@@ -185,7 +198,14 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 .field_id(FIELD_BACKUP_LOCAL_PATH)
                 .size(ControlSize::Sm)
                 .build(arena, t);
-            ui!(arena, t => Column(w_full, gap: t.space.xs, children: [name_in, p_in]))
+            ui!(arena, t => Column(w_full, gap: t.space.xs, children: [
+                name_in,
+                Row(w_full, gap: t.space.xs, items_center, children: [
+                    Container(grow: 1.0, basis: 0.0, min_w: 0.0, child: p_in),
+                    browse,
+                ]),
+                Text("External SSD, NAS share, or a synced cloud folder (Google Drive, iCloud, OneDrive, Dropbox).", size: t.type_scale.caption, color: c.text_muted),
+            ]))
         }
         TargetFormKind::S3 => {
             let ep = TextInput::new(app.backup_s3_endpoint.as_str())
@@ -215,6 +235,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 .build(arena, t);
             let sk = TextInput::new(app.backup_s3_secret_key.as_str())
                 .placeholder("Secret Access Key")
+                .password(true)
                 .field_id(FIELD_BACKUP_S3_SECRET_KEY)
                 .size(ControlSize::Sm)
                 .build(arena, t);
@@ -247,6 +268,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 .build(arena, t);
             let pass = TextInput::new(app.backup_dav_pass.as_str())
                 .placeholder("Password / App password")
+                .password(true)
                 .field_id(FIELD_BACKUP_DAV_PASS)
                 .size(ControlSize::Sm)
                 .build(arena, t);
@@ -299,7 +321,11 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let form_card = kit::panel(
         arena,
         t,
-        "Add Backup Target",
+        if targets.is_empty() {
+            "Set up backup storage"
+        } else {
+            "Add Backup Target"
+        },
         "Connect any external drive, S3-compatible bucket, WebDAV server, or rclone remote.",
         None,
         form_body,
@@ -359,11 +385,19 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         history_body,
     );
 
+    // With no target yet, the setup form is the first thing to do, so it goes on top.
+    let first_run = targets.is_empty();
+    let (top_form, bottom_form) = if first_run {
+        (Some(form_card), None)
+    } else {
+        (None, Some(form_card))
+    };
     ui!(arena, t => Column(w_full, gap: t.space.md, children: [
         if let Some(b) = status_banner { b }
+        if let Some(f) = top_form { f }
         options_card,
-        targets_card,
-        form_card,
+        if !first_run { targets_card }
+        if let Some(f) = bottom_form { f }
         history_card,
     ]))
 }

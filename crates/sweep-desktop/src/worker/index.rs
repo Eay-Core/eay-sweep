@@ -122,11 +122,8 @@ impl Worker {
                     if let Some(cp) = cache_path {
                         let to_save = arc.clone();
                         std::thread::spawn(move || {
-                            if let Some(parent) = cp.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
                             if let Ok(json) = serde_json::to_vec(&*to_save) {
-                                let _ = std::fs::write(&cp, json);
+                                let _ = sweep_infrastructure::fs_util::write_atomic(&cp, &json);
                             }
                         });
                     }

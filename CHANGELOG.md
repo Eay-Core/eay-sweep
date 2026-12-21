@@ -5,6 +5,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+### Added
+
+- **Duplicate hash cache:** file hashes are remembered in `hash_cache.json` (keyed by path, size and modified time), so searching the same folder again only reads files that changed.
+- **Photo dates for AI Organize:** the file list sent to `eay-core` now includes each file's modified date and, for photos, the EXIF capture date. The MCP `sweep_inspect_metadata` tool returns `photo_taken` too.
+- **Redesigned Overview header:** a space hero with the size in readable units (KB/MB/GB/TB instead of always MB), a colour bar of file types with legend, and the folder's share of its drive; a reclaimable-junk card with a direct **Review junk** button; Files and Folders tiles with averages.
+- **Last scan stats stay visible:** after a scan finishes, the Overview keeps its duration, peak and average speed, entry count and the speed curve.
+- **Rules auto-check is remembered** across launches and shows a notification when new files match a rule. It stays a read-only dry run.
+
+### Fixed
+
+- **Buttons that did nothing:** the rule-delete and backup-target button ranges overlapped 36 other actions, so every Backup control (Add target, Use, mode, compress, target type, Backup), Explorer actions, update checks, Preferences toggles and **Undo** in History were routed to the wrong handler. Each indexed action now owns its own ID block, and a test fails if two blocks ever overlap again.
+- **Updater:** **Download update** and **Install & Restart** were among the swallowed buttons and work again; on Windows the `curl`/`certutil` helpers no longer flash a console window during update checks and downloads.
+- **Backup setup is easier to find:** with no target yet, **Set up backup storage** opens at the top of the Backup page; Local/Drive targets get a **Choose folder…** picker; secret keys and passwords are masked; deleting the active target falls back to the next one.
+- **Explorer Up / breadcrumb navigation:** clicking **Up (`↑`)** or a breadcrumb above the currently indexed root now switches root and starts indexing that parent folder instead of showing an empty folder.
+- **Backups made in the same second no longer overwrite each other** on local and external drive targets.
+- Rules, preferences, backup targets, backup history and the search index are now saved atomically (temp file + rename), like the cleanup history, so a crash can't leave a half-written file.
+
+### Changed
+
+- Split the desktop app's action handler, action IDs, sidebar/navbar and command palette into their own modules (no behaviour change).
+
 ## [0.2.1] - 2026-12-21
 
 ### Added
@@ -90,7 +113,8 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.0...v0.1.1

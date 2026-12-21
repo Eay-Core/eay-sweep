@@ -6,7 +6,7 @@ use sweep_domain::entities::history::CleanupRecord;
 const MAX_RECORDS: usize = 200;
 
 /// Cleanup history as one JSON file.
-/// shortcut: whole-file rewrite per save, fine for MAX_RECORDS; move to SQLite with the hash cache.
+/// shortcut: whole-file rewrite per save, fine for MAX_RECORDS; move to a database if records grow far past it.
 pub struct JsonHistoryRepo {
     path: PathBuf,
 }
@@ -30,14 +30,8 @@ impl HistoryRepoPort for JsonHistoryRepo {
     fn save(&self, records: &[CleanupRecord]) -> Result<(), AppError> {
         let records = &records[records.len().saturating_sub(MAX_RECORDS)..];
         let err = |e: &dyn std::fmt::Display| AppError::Storage(e.to_string());
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| err(&e))?;
-        }
         let json = serde_json::to_vec_pretty(records).map_err(|e| err(&e))?;
-        // Write then rename, so a crash never leaves a half-written history.
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| err(&e))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| err(&e))
+        crate::fs_util::write_atomic(&self.path, &json).map_err(|e| err(&e))
     }
 }
 

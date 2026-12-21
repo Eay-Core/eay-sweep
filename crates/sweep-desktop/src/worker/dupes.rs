@@ -10,7 +10,7 @@ use sweep_application::use_cases::find_duplicates::{
     DupProgress, FindDuplicatesUseCase, STAGE_LIST,
 };
 use sweep_domain::entities::duplicates::DuplicateReport;
-use sweep_infrastructure::hasher::Blake3Hasher;
+use sweep_infrastructure::hasher::CachedHasher;
 use sweep_infrastructure::scanner::JwalkScanner;
 
 /// What the Duplicates page shows for one folder.
@@ -75,6 +75,15 @@ impl Worker {
         s.dup_jobs.len() + s.files_jobs.len()
     }
 
+    /// Loads the duplicate hash cache from `path` (in the background; searches started
+    /// before it loads just hash without it).
+    pub fn init_hash_cache(&self, path: Option<PathBuf>) {
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            lock(&shared).hasher = Some(Arc::new(CachedHasher::load(path)));
+        });
+    }
+
     /// Starts a background search for duplicates of at least `min_size` bytes under `root`.
     pub fn find_duplicates(&self, root: PathBuf, min_size: u64) {
         let scanner = JwalkScanner::default();
@@ -96,8 +105,14 @@ impl Worker {
         }
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let uc = FindDuplicatesUseCase::new(Arc::new(scanner), Arc::new(Blake3Hasher));
+            let hasher = lock(&shared)
+                .hasher
+                .clone()
+                .unwrap_or_else(|| Arc::new(CachedHasher::load(None)));
+            let uc = FindDuplicatesUseCase::new(Arc::new(scanner), hasher.clone());
             let result = uc.find(&root, min_size, &progress);
+            // Best effort: losing the cache only makes the next search slower.
+            let _ = hasher.save();
             let outcome = match result {
                 Ok(r) => DupOutcome::Ready(Arc::new(r)),
                 Err(_) if progress.cancel.load(Ordering::Relaxed) => DupOutcome::Cancelled,

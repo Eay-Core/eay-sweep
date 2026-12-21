@@ -4,9 +4,9 @@ use super::{fda_banner, plural, rel};
 use crate::*;
 use eayui_components::{
     Button, ButtonVariant, Chart, ChartKind, ChartPoint, ChipItem, Chips, ControlSize, Icon,
-    IconKind, ItemGroup, RollingNumber, TreemapCanvas, TreemapItem, TreemapTone, ui,
+    IconKind, ItemGroup, TreemapCanvas, TreemapItem, TreemapTone, ui,
 };
-use eayui_core::{EayTheme, FontWeight, NodeId, UiArena};
+use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
@@ -37,7 +37,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
         LIST_ROWS
     };
 
-    let stats = stats(r, arena, t);
+    let stats = super::overview_stats::view(app, r, arena, t);
     let treemap = treemap(r, map_card_w, treemap_h, arena, t);
     let list = biggest(r, list_rows, arena, t);
     let body = if wide {
@@ -73,72 +73,6 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
             body,
             breakdown,
         ])
-    )
-}
-
-/// Four equal-width stat tiles with animated `RollingNumber` odometers.
-fn stats(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let junk_total: u64 = r.junk.iter().map(|j| j.bytes).sum();
-    let c = &t.colors;
-    let total_mb = r.total_bytes as f64 / 1_048_576.0;
-    let junk_mb = junk_total as f64 / 1_048_576.0;
-    let on_disk_val = RollingNumber::new(1, total_mb)
-        .size(28.0)
-        .color(c.accent)
-        .weight(FontWeight::Bold)
-        .suffix(" MB")
-        .build(arena, t);
-    let files_val = RollingNumber::new(2, r.file_count as f64)
-        .size(28.0)
-        .weight(FontWeight::Bold)
-        .build(arena, t);
-    let dirs_val = RollingNumber::new(3, r.dir_count as f64)
-        .size(28.0)
-        .weight(FontWeight::Bold)
-        .build(arena, t);
-    let junk_val = RollingNumber::new(4, junk_mb)
-        .size(28.0)
-        .color(if r.junk.is_empty() {
-            c.success
-        } else {
-            c.warning
-        })
-        .weight(FontWeight::Bold)
-        .suffix(" MB")
-        .build(arena, t);
-    let junk_sub = if r.junk.is_empty() {
-        "Clean".to_string()
-    } else {
-        format!(
-            "{} · {}",
-            format_bytes(junk_total),
-            plural(r.junk.len() as u64, "folder")
-        )
-    };
-    let tile = |label: &'static str, big: NodeId, sub: String, arena: &mut UiArena| {
-        ui!(arena, t =>
-            Container(
-                grow: 1.0,
-                basis: 0.0,
-                min_w: 170.0,
-                p: t.space.md,
-                rounded: t.radius.lg,
-                bg: c.surface,
-                border: (1.0, c.border),
-                child: Column(gap: 4.0, children: [
-                    Text(label, size: t.type_scale.caption, color: c.text_muted),
-                    big,
-                    Text(sub, size: t.type_scale.caption, color: c.text_secondary),
-                ])
-            )
-        )
-    };
-    let t1 = tile("On disk", on_disk_val, format_bytes(r.total_bytes), arena);
-    let t2 = tile("Files", files_val, "Indexed entries".into(), arena);
-    let t3 = tile("Folders", dirs_val, "Directories scanned".into(), arena);
-    let t4 = tile("Reclaimable junk", junk_val, junk_sub, arena);
-    ui!(arena, t =>
-        Row(w_full, gap: t.space.md, wrap, children: [t1, t2, t3, t4])
     )
 }
 

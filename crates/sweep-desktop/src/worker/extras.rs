@@ -360,10 +360,15 @@ impl Worker {
 
     pub fn count_rule_matches(&self) {
         let rules = self.rules();
-        let shared = self.shared.clone();
+        let worker = self.clone();
         std::thread::spawn(move || {
             if let Ok(plan) = evaluate_rules(&rules) {
-                lock(&shared).extras.auto_rule_matches = Some(plan.steps.len());
+                let n = plan.steps.len();
+                let before = lock(&worker.shared).extras.auto_rule_matches.replace(n);
+                if n > before.unwrap_or(0) {
+                    let text = format!("{n} file(s) match your rules. Open Rules to preview them.");
+                    worker.notify("Cleanup rules", text, true);
+                }
             }
         });
     }
