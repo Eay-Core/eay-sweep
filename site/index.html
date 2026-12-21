@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>eay-sweep — Desktop Storage Manager, Cleaner & Cloud Offload</title>
+  <meta name="description" content="Fast, safety-first desktop storage manager, junk cleaner, BLAKE3 deduplicator, instant file search, and S3/cloud offload built in Rust." />
+  <meta property="og:title" content="eay-sweep — Know where every gigabyte goes." />
+  <meta property="og:description" content="Pure-Rust desktop storage manager for macOS, Windows, and Linux with global search, Explorer, junk cleaner, duplicates, and cloud backup." />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="assets/eay-sweep-mark.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient ambient-a" aria-hidden="true"></div>
+  <div class="ambient ambient-b" aria-hidden="true"></div>
+
+  <header class="nav-wrap">
+    <nav class="nav container" aria-label="Primary">
+      <a class="brand" href="#top">
+        <img src="assets/eay-sweep-mark.png" width="30" height="30" alt="eay-sweep logo" />
+        <span>eay-sweep</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#downloads">Downloads</a>
+        <a href="#safety">Safety</a>
+        <a href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+      <a class="btn btn-sm btn-primary" href="#downloads">Download</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero container">
+      <a class="pill" id="release-pill" href="https://github.com/Eay-Core/eay-sweep/releases/latest" target="_blank" rel="noreferrer">
+        <span class="dot"></span>
+        <span id="release-label">v0.3.0 · Signed &amp; Notarized on macOS</span>
+        <span class="arrow">→</span>
+      </a>
+      <h1>Know where every<br /><span class="accent-text">gigabyte</span> goes.</h1>
+      <p class="hero-sub">
+        A fast, safety-first desktop storage manager built in Rust. Scan drives in seconds,
+        search any file with <code>Cmd+K</code>, clear developer junk, deduplicate with BLAKE3,
+        and offload cold folders to S3, WebDAV, or external drives.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-lg btn-primary" id="primary-download" href="https://github.com/Eay-Core/eay-sweep/releases/latest">
+          <span id="primary-download-label">Download latest release</span>
+        </a>
+        <a class="btn btn-lg btn-outline" href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">
+          View on GitHub
+        </a>
+      </div>
+      <p class="hero-meta" id="hero-meta">
+        macOS (Apple Silicon) · Windows (x64 Installer &amp; Portable) · Linux (x64) · MIT License
+      </p>
+
+      <div class="mockup" aria-label="eay-sweep interface preview">
+        <div class="mockup-bar">
+          <span class="win-dot red"></span>
+          <span class="win-dot yellow"></span>
+          <span class="win-dot green"></span>
+          <span class="mockup-title">eay-sweep — Overview</span>
+        </div>
+        <div class="mockup-body">
+          <div class="mock-stats">
+            <div class="mock-card">
+              <span class="mock-k">ON DISK</span>
+              <span class="mock-v amber">148.4 GB</span>
+              <span class="mock-s">29.8% of Macintosh HD</span>
+            </div>
+            <div class="mock-card">
+              <span class="mock-k">RECLAIMABLE JUNK</span>
+              <span class="mock-v emerald">27.1 GB</span>
+              <span class="mock-s">1,900 rebuildable folders</span>
+            </div>
+            <div class="mock-card">
+              <span class="mock-k">DUPLICATES</span>
+              <span class="mock-v">4.8 GB</span>
+              <span class="mock-s">BLAKE3 cached</span>
+            </div>
+            <div class="mock-card">
+              <span class="mock-k">PEAK SCAN SPEED</span>
+              <span class="mock-v emerald">84,210/s</span>
+              <span class="mock-s">jwalk + rayon parallel</span>
+            </div>
+          </div>
+          <div class="mock-bar-chart" aria-hidden="true">
+            <span style="width: 34%; background: #10b981;"></span>
+            <span style="width: 22%; background: #e0a458;"></span>
+            <span style="width: 17%; background: #60a5fa;"></span>
+            <span style="width: 14%; background: #a78bfa;"></span>
+            <span style="width: 13%; background: #334155;"></span>
+          </div>
+          <div class="mock-legend">
+            <span><i style="background:#10b981"></i>Dev &amp; Build</span>
+            <span><i style="background:#e0a458"></i>Archives &amp; Installers</span>
+            <span><i style="background:#60a5fa"></i>Media</span>
+            <span><i style="background:#a78bfa"></i>Documents</span>
+            <span><i style="background:#334155"></i>Other</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Built for developers &amp; power users</span>
+        <h2>Everything you need to keep drives clean</h2>
+      </div>
+      <div class="grid-3">
+        <article class="card">
+          <div class="card-icon emerald">⌕</div>
+          <h3>Global Search (Cmd+K)</h3>
+          <p>Instant file and folder search backed by a persistent index. Filter with <code>ext:dmg</code>, <code>&gt;100mb</code>, or <code>is:dir</code>, then Reveal or Copy path right from the result row.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon amber">▤</div>
+          <h3>Explorer &amp; GPU Treemap</h3>
+          <p>Drill through folders with recursive size bars, sort by size/name/date, use keyboard navigation (<code>↑↓</code> / <code>Enter</code>), and act from the right-side Inspector.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon blue">⚡</div>
+          <h3>Smart Junk &amp; Dev Caches</h3>
+          <p>Detects <code>node_modules</code>, Rust <code>target/</code>, Gradle, Python venvs, Xcode DerivedData, Docker build cache, and AI model caches — grouped with an inset folder drawer.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon violet">⧉</div>
+          <h3>3-Stage BLAKE3 Duplicates</h3>
+          <p>Finds byte-identical files using size, partial hash, and full BLAKE3 with persistent <code>hash_cache.json</code>. Smart Select keeps the oldest or newest copy — never the last one.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon emerald">☁</div>
+          <h3>Cloud Backup &amp; Offload</h3>
+          <p>Back up or offload cold folders to AWS S3, Cloudflare R2, MinIO, Backblaze B2, WebDAV, external drives, or any <code>rclone</code> remote. Optional <code>.tar.gz</code> compression and verify-before-trash.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon amber">✦</div>
+          <h3>AI Organize &amp; MCP Server</h3>
+          <p>Draft dry-run <code>ActionPlan</code> tidy workflows offline or with <code>eay-core</code> (with EXIF photo dates). Includes <code>eay-sweep-mcp</code> for agent housekeeping.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="downloads" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Downloads</span>
+        <h2>Native installers for every desktop</h2>
+        <p class="section-sub">Auto-updater built in: eay-sweep checks GitHub Releases and verifies SHA-256 checksums before upgrading.</p>
+      </div>
+      <div class="grid-3 downloads-grid">
+        <article class="card dl-card" data-os="macos">
+          <div class="dl-head">
+            <h3>macOS</h3>
+            <span class="badge emerald">Notarized</span>
+          </div>
+          <p class="dl-meta">Apple Silicon (arm64) · macOS 12+</p>
+          <p>Developer ID signed and stapled with Apple so Full Disk Access stays intact across updates.</p>
+          <a class="btn btn-primary w-full" id="dl-macos" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .zip</a>
+        </article>
+        <article class="card dl-card" data-os="windows">
+          <div class="dl-head">
+            <h3>Windows</h3>
+            <span class="badge amber">Installer</span>
+          </div>
+          <p class="dl-meta">x64 · Windows 10 / 11</p>
+          <p>Per-user Inno Setup installer (no admin prompt) with silent in-app upgrade support and Start Menu shortcut.</p>
+          <div class="dl-stack">
+            <a class="btn btn-primary w-full" id="dl-windows-setup" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download setup.exe</a>
+            <a class="btn btn-ghost w-full" id="dl-windows-zip" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Portable .zip</a>
+          </div>
+        </article>
+        <article class="card dl-card" data-os="linux">
+          <div class="dl-head">
+            <h3>Linux</h3>
+            <span class="badge neutral">x64</span>
+          </div>
+          <p class="dl-meta">x86_64 · Standalone binary</p>
+          <p>Fast single-binary tarball with Freedesktop Trash integration and automatic binary replacement on update.</p>
+          <a class="btn btn-primary w-full" id="dl-linux" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .tar.gz</a>
+        </article>
+      </div>
+      <div class="verify-box">
+        <span class="verify-label">Verify download checksum</span>
+        <code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code>
+      </div>
+    </section>
+
+    <section id="safety" class="section container">
+      <div class="safety-panel">
+        <div>
+          <span class="eyebrow">Safety first</span>
+          <h2>Read-only until you confirm.</h2>
+          <p>Every destructive action runs through <strong>SafetyGuard</strong>, blocks OS system and credential folders (<code>.ssh</code>, <code>.gnupg</code>, <code>.aws</code>, <code>.kube</code>, Keychains), moves files to the native OS Trash first, and supports <strong>1-click Undo</strong> from History.</p>
+        </div>
+        <div class="safety-badges">
+          <span>Trash-first cleanup</span>
+          <span>1-click Undo</span>
+          <span>SHA-256 verified updates</span>
+          <span>Verify-before-trash offload</span>
+          <span>Zero telemetry</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <div class="footer-left">
+      <img src="assets/eay-sweep-mark.png" width="22" height="22" alt="" />
+      <span>eay-sweep · Part of the <strong>Eay-Core</strong> ecosystem</span>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/Eay-Core/eay-sweep/releases" target="_blank" rel="noreferrer">Releases</a>
+      <a href="https://github.com/Eay-Core/eay-sweep/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
+      <a href="https://github.com/Eay-Core/eay-sweep/issues" target="_blank" rel="noreferrer">Issues</a>
+      <a href="https://github.com/Eay-Core" target="_blank" rel="noreferrer">Eay-Core</a>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
