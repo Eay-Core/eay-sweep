@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - **What changed:** the Overview shows which folders grew or shrank since an earlier scan. Click one to open it.
@@ -135,7 +137,8 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.1.1...v0.2.0
