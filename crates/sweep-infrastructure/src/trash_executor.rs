@@ -1,12 +1,18 @@
+use crate::exclusions::guard;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use sweep_application::ports::{AppError, FileOperationPort};
 use sweep_domain::entities::action_plan::{ActionOperation, ActionStep};
 use sweep_domain::services::safety_guard::SafetyGuard;
+use sweep_domain::value_objects::exclusions::Exclusions;
 
 /// Executes plan steps against the real filesystem. Only `Trash` is supported in Phase 1,
 /// so every mutation stays recoverable from the OS Trash.
-pub struct TrashExecutor;
+#[derive(Debug, Default, Clone)]
+pub struct TrashExecutor {
+    /// Folders no step may touch.
+    pub exclusions: Exclusions,
+}
 
 #[async_trait]
 impl FileOperationPort for TrashExecutor {
@@ -26,6 +32,7 @@ impl FileOperationPort for TrashExecutor {
             )));
         }
         SafetyGuard::validate_path(&path)?;
+        guard(&self.exclusions, &path)?;
         tokio::task::spawn_blocking(move || trash_item(&path))
             .await
             .map_err(|e| AppError::Io(e.to_string()))?
@@ -368,8 +375,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn never_trashes_the_parent_of_an_excluded_folder() {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("sweep-excluded-{}", Uuid::new_v4()));
+        let junk = base.join("node_modules");
+        std::fs::create_dir_all(junk.join("keep")).unwrap();
+        let ex = TrashExecutor {
+            exclusions: Exclusions::new([junk.join("keep")]),
+        };
+        let res = ex
+            .execute_step(&step(ActionOperation::Trash, junk.to_str().unwrap()))
+            .await;
+        let still_there = junk.join("keep").is_dir();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(res.is_err() && still_there);
+    }
+
+    #[tokio::test]
     async fn rejects_unsupported_relative_and_protected_paths() {
-        let ex = TrashExecutor;
+        let ex = TrashExecutor::default();
         assert!(
             ex.execute_step(&step(ActionOperation::Move, "/Users/a/x"))
                 .await

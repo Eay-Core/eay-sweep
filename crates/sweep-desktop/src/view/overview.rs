@@ -50,6 +50,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
     } else {
         ui!(arena, t => Column(w_full, gap: t.space.md, children: [treemap, list]))
     };
+    let growth = super::growth::view(app, r, arena, t);
     let breakdown = breakdown(app, r, avail, arena, t);
     let unreadable = (r.unreadable_count > 0).then(|| {
         let sample: Vec<String> = r.unreadable.iter().take(4).map(|p| rel(r, p)).collect();
@@ -70,6 +71,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
         Column(w_full, gap: t.space.md, children: [
             if let Some(b) = unreadable { b }
             stats,
+            if let Some(g) = growth { g }
             body,
             breakdown,
         ])

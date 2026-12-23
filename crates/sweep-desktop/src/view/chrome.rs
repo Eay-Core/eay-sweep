@@ -192,8 +192,14 @@ pub(super) fn navbar(
         .iter()
         .rev()
         .enumerate()
+        // The bar has one line: of a deep path, show the drive and the last two folders.
+        .filter(|(i, _)| *i == 0 || *i + 3 > last)
         .map(|(i, p)| {
-            let label = root_label(p);
+            let label = if last > 3 && i + 2 == last {
+                "…".to_string()
+            } else {
+                root_label(p)
+            };
             if i == last {
                 BreadcrumbItem::current(label)
             } else {
@@ -246,7 +252,8 @@ pub(super) fn navbar(
         }
     };
     let running = app.worker.running();
-    let busy = !running.is_empty() || app.worker.dup_running() > 0;
+    let busy =
+        !running.is_empty() || app.worker.dup_running() > 0 || app.worker.index_running() > 0;
     let status_dot = Status::new(
         if busy { "Working" } else { "Ready" },
         if busy {
@@ -255,6 +262,8 @@ pub(super) fn navbar(
             StatusKind::Online
         },
     )
+    // A pulsing dot would redraw the whole window 60 times a second.
+    .pulse(false)
     .build(arena, t);
     let palette_btn = Button::new("Commands")
         .variant(ButtonVariant::Outline)

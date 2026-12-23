@@ -21,18 +21,18 @@ const LEGEND: usize = 5;
 
 /// `bytes` as a number, decimals and unit for an odometer (`1.4`, 1, `" GB"`).
 pub fn scaled(bytes: u64) -> (f64, u8, &'static str) {
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    // Decimal units, the same as `format_bytes` on the rest of the page.
     let b = bytes as f64;
-    if b >= GB * 1024.0 {
-        (b / (GB * 1024.0), 2, " TB")
-    } else if b >= GB {
-        (b / GB, 1, " GB")
-    } else if b >= 100.0 * 1024.0 * 1024.0 {
-        (b / (1024.0 * 1024.0), 0, " MB")
-    } else if b >= 1024.0 * 1024.0 {
-        (b / (1024.0 * 1024.0), 1, " MB")
+    if b >= 1e12 {
+        (b / 1e12, 2, " TB")
+    } else if b >= 1e9 {
+        (b / 1e9, 1, " GB")
+    } else if b >= 1e8 {
+        (b / 1e6, 0, " MB")
+    } else if b >= 1e6 {
+        (b / 1e6, 1, " MB")
     } else {
-        (b / 1024.0, 0, " KB")
+        (b / 1e3, 0, " KB")
     }
 }
 
@@ -408,11 +408,11 @@ mod tests {
 
     #[test]
     fn formats_units_durations_and_rates() {
-        assert_eq!(scaled(5 * 1024 * 1024), (5.0, 1, " MB"));
-        assert_eq!(scaled(300 * 1024 * 1024), (300.0, 0, " MB"));
-        assert_eq!(scaled(512 * 1024), (512.0, 0, " KB"));
-        assert_eq!(scaled(3 * 1024 * 1024 * 1024).2, " GB");
-        assert_eq!(scaled(2 * 1024u64.pow(4)).2, " TB");
+        assert_eq!(scaled(5_000_000), (5.0, 1, " MB"));
+        assert_eq!(scaled(300_000_000), (300.0, 0, " MB"));
+        assert_eq!(scaled(512_000), (512.0, 0, " KB"));
+        assert_eq!(scaled(3_000_000_000).2, " GB");
+        assert_eq!(scaled(2_000_000_000_000).2, " TB");
         assert_eq!(duration_label(Duration::from_millis(850)), "850ms");
         assert_eq!(duration_label(Duration::from_millis(12_300)), "12.3s");
         assert_eq!(duration_label(Duration::from_secs(65)), "1m 05s");

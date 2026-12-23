@@ -103,12 +103,12 @@ impl<'a> ListRow<'a> {
         let lines = ui!(arena, t =>
             Column(w_full, clip, gap: 2.0, children: [
                 if mono {
-                    Text(title, size: t.type_scale.small, weight: Medium, family: Mono, no_wrap: true)
+                    Text(title, size: t.type_scale.small, weight: Medium, family: Mono, max_lines: 1)
                 } else {
-                    Text(title, size: t.type_scale.small, weight: Medium, no_wrap: true)
+                    Text(title, size: t.type_scale.small, weight: Medium, max_lines: 1)
                 }
                 if !desc.is_empty() {
-                    Text(desc, size: t.type_scale.caption, color: c.text_muted, no_wrap: true)
+                    Text(desc, size: t.type_scale.caption, color: c.text_muted, max_lines: 1)
                 }
             ])
         );
@@ -125,6 +125,12 @@ impl<'a> ListRow<'a> {
         }
         item.build(arena, t)
     }
+}
+
+/// Height at which a `VirtualList` of `rows` shows every row: 4 px between rows, plus its own
+/// padding and border.
+pub fn list_height(rows: usize, row_h: f32) -> f32 {
+    rows as f32 * (row_h + 4.0) + 18.0
 }
 
 /// Right-aligned size/amount label for list trailing slots.

@@ -131,7 +131,8 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
         .filter(|(f, _)| app.dup_selected.contains(&f.path))
         .fold((0u64, 0u64), |(n, b), (_, s)| (n + 1, b + s));
     let busy = app.worker.running().contains(&app.root);
-    let list_h = (lines.len() as f32 * ROW_H).min((arena.viewport_height - 300.0).max(280.0));
+    let list_h =
+        kit::list_height(lines.len(), ROW_H).min((arena.viewport_height - 300.0).max(280.0));
     let rel = |p: &std::path::Path| p.strip_prefix(&r.root).unwrap_or(p).display().to_string();
 
     let actions = ui!(arena, t =>
@@ -139,6 +140,7 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
             Button("Keep oldest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_DUP_KEEP_OLDEST)),
             Button("Keep newest", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_DUP_KEEP_NEWEST)),
             Button("Clear", variant: ButtonVariant::Ghost, size: ControlSize::Sm, disabled: n_sel == 0, on_click: msg(ACT_DUP_CLEAR)),
+            Button("Export CSV", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_DUP_EXPORT)),
             Button("Search again", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_DUP_FIND)),
             Button(
                 if n_sel == 0 { "Move to Trash".to_string() } else { format!("Move {n_sel} to Trash · {}", format_bytes(sel_bytes)) },

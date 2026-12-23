@@ -1,12 +1,12 @@
 //! Cleanup history and Undo: records each clean, restores a record's items in the background.
 
 use super::{Job, Notice, Worker, lock, run};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use sweep_application::ports::HistoryRepoPort;
 use sweep_application::use_cases::undo_cleanup::UndoCleanupUseCase;
 use sweep_domain::entities::history::CleanupRecord;
-use sweep_infrastructure::trash_executor::TrashExecutor;
 use uuid::Uuid;
 
 impl Worker {
@@ -61,14 +61,24 @@ impl Worker {
             );
             record
         };
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let mut record = record;
-            let out = run(UndoCleanupUseCase::new(Arc::new(TrashExecutor)).undo(&mut record));
+            let executor = Arc::new(worker.trash_executor());
+            let out = run(UndoCleanupUseCase::new(executor).undo(&mut record));
+            let restored: HashSet<_> = record
+                .items
+                .iter()
+                .filter(|i| i.restored)
+                .map(|i| i.original.clone())
+                .collect();
+            if !restored.is_empty() {
+                // The index has no sizes for what came back: build it again when needed.
+                worker.forget_index(&restored);
+                worker.mark_saved_outdated(&restored);
+            }
             let mut s = lock(&worker.shared);
             s.jobs.remove(&record.root);
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-            s.notice = Some(match out {
+            s.notices.push(match out {
                 Ok(out) => {
                     let mut text = format!(
                         "Restored {} to the original location.",
@@ -82,7 +92,6 @@ impl Worker {
                         );
                     }
                     Notice {
-                        id,
                         title: if out.failed.is_empty() {
                             "Undone"
                         } else {
@@ -93,7 +102,6 @@ impl Worker {
                     }
                 }
                 Err(e) => Notice {
-                    id,
                     title: "Undo failed",
                     text: e,
                     ok: false,
@@ -154,13 +162,15 @@ mod tests {
         assert_eq!(w.history(), std::slice::from_ref(&rec));
 
         w.undo(rec.id);
+        let mut notices = Vec::new();
         for _ in 0..500 {
-            if w.notice().is_some() {
+            notices = w.take_notices();
+            if !notices.is_empty() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let n = w.notice().expect("undo finished");
+        let n = notices.first().expect("undo finished");
         assert!(!n.ok && n.title == "Partly undone");
         assert_eq!(repo.load().unwrap().len(), 1);
     }

@@ -2,6 +2,7 @@
 //! tests target connectivity, and performs one-click local restores.
 
 use super::{Worker, lock};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::backup::{BackupMode, BackupRecord, BackupTarget, BackupTargetConfig};
 use sweep_infrastructure::backup::{
@@ -71,15 +72,13 @@ impl Worker {
     pub fn test_backup_target(&self, target: BackupTarget) {
         let label = target.kind_label().to_string();
         lock(&self.shared).backup_state = BackupJobState::Testing(label);
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let res = test_target(&target);
             match &res {
                 Ok(msg) => worker.notify("Target ready", msg.clone(), true),
                 Err(e) => worker.notify("Target error", e.clone(), false),
             }
-            lock(&shared).backup_state = BackupJobState::TestResult(res);
+            lock(&worker.shared).backup_state = BackupJobState::TestResult(res);
         });
     }
 
@@ -108,21 +107,28 @@ impl Worker {
             cfg.name
         );
         lock(&self.shared).backup_state = BackupJobState::Running(label.clone());
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
                 Ok(r) => r,
                 Err(e) => {
-                    lock(&shared).backup_state = BackupJobState::Failed(e.to_string());
+                    lock(&worker.shared).backup_state = BackupJobState::Failed(e.to_string());
                     return;
                 }
             };
-            match rt.block_on(run_backup(&cfg, &source, mode, compress)) {
+            match rt.block_on(run_backup(
+                &cfg,
+                &source,
+                mode,
+                compress,
+                &worker.exclusions(),
+            )) {
                 Ok(rec) => {
+                    if rec.offloaded {
+                        worker.files_removed(&HashSet::from([source.clone()]));
+                    }
                     let msg = if rec.offloaded {
                         format!(
                             "Verified & offloaded to {} (local moved to Trash)",
@@ -131,7 +137,7 @@ impl Worker {
                     } else {
                         format!("Verified backup saved to {}", rec.target_name)
                     };
-                    let mut s = lock(&shared);
+                    let mut s = lock(&worker.shared);
                     s.backup_history.insert(0, rec);
                     let hp = s.backup_history_path.clone();
                     let copy = s.backup_history.clone();
@@ -141,7 +147,7 @@ impl Worker {
                     worker.notify("Backup complete", msg, true);
                 }
                 Err(e) => {
-                    lock(&shared).backup_state = BackupJobState::Failed(e.clone());
+                    lock(&worker.shared).backup_state = BackupJobState::Failed(e.clone());
                     worker.notify("Backup failed", e, false);
                 }
             }
@@ -157,8 +163,7 @@ impl Worker {
         let Some(rec) = rec else {
             return;
         };
-        let worker = self.clone();
-        std::thread::spawn(move || match restore_local_backup(&rec) {
+        self.spawn(move |worker| match restore_local_backup(&rec) {
             Ok(path) => worker.notify(
                 "Backup restored",
                 format!("Restored to {}", path.display()),

@@ -10,9 +10,11 @@ use sweep_application::use_cases::analyze_disk::AnalyzeDiskUseCase;
 use sweep_application::use_cases::find_duplicates::{DupProgress, FindDuplicatesUseCase};
 use sweep_domain::entities::action_plan::ActionPlan;
 use sweep_domain::services::safety_guard::SafetyGuard;
+use sweep_domain::value_objects::exclusions::Exclusions;
 use sweep_infrastructure::apps::scan_installed_apps;
 use sweep_infrastructure::clutter::scan_clutter;
 use sweep_infrastructure::dev_deep::scan_deep_dev;
+use sweep_infrastructure::exclusions::{ensure_scannable, exclusions_file, guard, load_exclusions};
 use sweep_infrastructure::git_repos::scan_git_repos;
 use sweep_infrastructure::hasher::Blake3Hasher;
 use sweep_infrastructure::scanner::JwalkScanner;
@@ -195,7 +197,7 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "sweep_scan_summary" => {
             let path = required_path(args)?;
-            let scanner = Arc::new(JwalkScanner::default());
+            let scanner = Arc::new(JwalkScanner::new(exclusions()?));
             let report = AnalyzeDiskUseCase::new(scanner)
                 .analyze(path)
                 .await
@@ -215,7 +217,7 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
         }
         "sweep_find_junk" => {
             let path = required_path(args)?;
-            let scanner = Arc::new(JwalkScanner::default());
+            let scanner = Arc::new(JwalkScanner::new(exclusions()?));
             let report = AnalyzeDiskUseCase::new(scanner)
                 .analyze(path)
                 .await
@@ -232,7 +234,7 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
         "sweep_find_duplicates" => {
             let path = required_path(args)?;
             let min_size = args["min_size_bytes"].as_u64().unwrap_or(1_048_576);
-            let scanner = Arc::new(JwalkScanner::default());
+            let scanner = Arc::new(JwalkScanner::new(exclusions()?));
             let progress = DupProgress::default();
             let report = FindDuplicatesUseCase::new(scanner, Arc::new(Blake3Hasher))
                 .find(path, min_size, &progress)
@@ -264,8 +266,9 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
         }
         "sweep_find_stale_repos" => {
             let path = required_path(args)?;
+            let list = scannable(path)?;
             let min_idle = args["min_idle_days"].as_u64().unwrap_or(0);
-            let repos: Vec<_> = scan_git_repos(path)
+            let repos: Vec<_> = scan_git_repos(path, &list)
                 .into_iter()
                 .filter(|r| r.idle_days >= min_idle)
                 .collect();
@@ -279,6 +282,7 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
             let plan: ActionPlan = serde_json::from_value(args["plan"].clone())
                 .map_err(|e| format!("Invalid ActionPlan: {e}"))?;
             SafetyGuard::validate_plan(&plan).map_err(|e| e.to_string())?;
+            reject_excluded(&plan, &*exclusions()?)?;
             Ok(json!({
                 "validated": true,
                 "plan_id": plan.plan_id,
@@ -296,7 +300,7 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
             }))
         }
         "sweep_find_deep_dev" => {
-            let report = scan_deep_dev();
+            let report = scan_deep_dev(&*exclusions()?);
             Ok(json!({
                 "total_bytes": report.total_bytes(),
                 "items": report.items,
@@ -306,7 +310,8 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
         }
         "sweep_find_clutter" => {
             let path = required_path(args)?;
-            let items = scan_clutter(path);
+            let list = scannable(path)?;
+            let items = scan_clutter(path, &list);
             Ok(json!({
                 "root": path,
                 "count": items.len(),
@@ -317,6 +322,32 @@ async fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
+/// The desktop app's list of folders never to scan or clean, read again for every call so a
+/// change applies at once.
+fn exclusions() -> Result<Arc<Exclusions>, String> {
+    exclusions_file()
+        .map_or_else(|| Ok(Exclusions::default()), |f| load_exclusions(&f))
+        .map(Arc::new)
+        .map_err(|e| format!("The exclusion list can't be read, so nothing is scanned: {e}"))
+}
+
+/// The exclusion list, or an error when `path` itself is on it.
+fn scannable(path: &Path) -> Result<Arc<Exclusions>, String> {
+    let list = exclusions()?;
+    ensure_scannable(&list, path).map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+fn reject_excluded(plan: &ActionPlan, list: &Exclusions) -> Result<(), String> {
+    for step in &plan.steps {
+        let paths = std::iter::once(&step.source_path).chain(&step.destination_path);
+        for path in paths {
+            guard(list, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 fn required_path(args: &Value) -> Result<&Path, String> {
     let raw = args["path"]
         .as_str()
@@ -324,4 +355,24 @@ fn required_path(args: &Value) -> Result<&Path, String> {
     let p = Path::new(raw);
     SafetyGuard::validate_path(p).map_err(|e| e.to_string())?;
     Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans_that_touch_an_excluded_folder_are_refused() {
+        let plan: ActionPlan = serde_json::from_value(json!({
+            "plan_id": "00000000-0000-0000-0000-000000000001", "summary": "",
+            "estimated_reclaimed_bytes": 0,
+            "steps": [{
+                "step_id": "00000000-0000-0000-0000-000000000002", "operation": "MOVE", "source_path": "/d/a.txt",
+                "destination_path": "/d/keep/a.txt", "reason": "", "risk_level": "SAFE"
+            }]
+        }))
+        .unwrap();
+        assert!(reject_excluded(&plan, &Exclusions::new(["/d/other".into()])).is_ok());
+        assert!(reject_excluded(&plan, &Exclusions::new(["/d/keep".into()])).is_err());
+    }
 }

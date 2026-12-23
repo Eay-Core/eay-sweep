@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 use sweep_domain::entities::clutter::{ClutterItem, ClutterKind};
+use sweep_domain::value_objects::exclusions::Exclusions;
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -19,14 +20,16 @@ const KEEP_ZERO_BYTE_NAMES: &[&str] = &[".gitkeep", ".keep", "__init__.py", ".en
 const MAX_ITEMS: usize = 500;
 
 /// Scans `root` for harmless clutter while skipping build/VCS/library trees and marker files.
-pub fn scan_clutter(root: &Path) -> Vec<ClutterItem> {
+pub fn scan_clutter(root: &Path, exclusions: &Exclusions) -> Vec<ClutterItem> {
     let mut items = Vec::new();
-    walk_clutter(root, root, &mut items);
+    if !exclusions.contains(root) {
+        walk_clutter(root, root, exclusions, &mut items);
+    }
     items.sort_by_key(|i| std::cmp::Reverse(i.size_bytes));
     items
 }
 
-fn walk_clutter(root: &Path, dir: &Path, out: &mut Vec<ClutterItem>) {
+fn walk_clutter(root: &Path, dir: &Path, exclusions: &Exclusions, out: &mut Vec<ClutterItem>) {
     if out.len() >= MAX_ITEMS {
         return;
     }
@@ -59,10 +62,10 @@ fn walk_clutter(root: &Path, dir: &Path, out: &mut Vec<ClutterItem>) {
         }
 
         if ft.is_dir() {
-            if SKIP_DIRS.contains(&file_name.as_str()) {
+            if SKIP_DIRS.contains(&file_name.as_str()) || exclusions.contains(&path) {
                 continue;
             }
-            walk_clutter(root, &path, out);
+            walk_clutter(root, &path, exclusions, out);
             continue;
         }
 
@@ -184,11 +187,13 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(base.join("does_not_exist"), base.join("broken_link")).unwrap();
 
-        let items = scan_clutter(&base);
+        let items = scan_clutter(&base, &Exclusions::default());
+        let empty = scan_clutter(&base, &Exclusions::new([base.join("empty_dir")]));
         let _ = fs::remove_dir_all(&base);
 
         assert!(items.iter().any(|i| i.kind == ClutterKind::Screenshot));
         assert!(items.iter().any(|i| i.kind == ClutterKind::EmptyFolder));
+        assert!(!empty.iter().any(|i| i.kind == ClutterKind::EmptyFolder));
         assert!(
             items.iter().any(|i| i.kind == ClutterKind::ZeroByteFile
                 && i.path.file_name().unwrap() == "scratch.txt")

@@ -7,6 +7,7 @@ use sweep_domain::entities::action_plan::{ActionOperation, ActionPlan, ActionSte
 use sweep_domain::entities::rules::{AutomationRule, RuleAction};
 use sweep_domain::services::file_kind::{FileCategory, categorize};
 use sweep_domain::services::safety_guard::SafetyGuard;
+use sweep_domain::value_objects::exclusions::Exclusions;
 use uuid::Uuid;
 
 pub struct JsonRulesRepo {
@@ -34,7 +35,10 @@ impl JsonRulesRepo {
 }
 
 /// Evaluates all enabled rules (or one rule) into a validated dry-run `ActionPlan`.
-pub fn evaluate_rules(rules: &[AutomationRule]) -> Result<ActionPlan, String> {
+pub fn evaluate_rules(
+    rules: &[AutomationRule],
+    exclusions: &Exclusions,
+) -> Result<ActionPlan, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -58,7 +62,7 @@ pub fn evaluate_rules(rules: &[AutomationRule]) -> Result<ActionPlan, String> {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if !meta.is_file() {
+            if !meta.is_file() || exclusions.blocks(&p) {
                 continue;
             }
             let ext = p

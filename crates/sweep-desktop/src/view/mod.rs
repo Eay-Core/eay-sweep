@@ -7,6 +7,7 @@ mod drives;
 mod dupes;
 mod explorer;
 mod files;
+mod growth;
 mod history;
 mod icons;
 mod junk;
@@ -32,11 +33,11 @@ use eayui_components::{
     AlertBanner, AlertDialog, Badge, BadgeTone, BorderBeam, Breadcrumb, BreadcrumbItem, Button,
     ButtonVariant, CommandItem, ControlSize, Icon, IconKind, Image, ImageShape, LoadingDots,
     PulseRings, RollingNumber, Sidebar, SidebarGroup, SidebarItem, Status, StatusKind, TextInput,
-    Toast, ToastTone, filter_commands, ui,
+    filter_commands, ui,
 };
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../../../assets/eay-sweep-mark-256.png");
-use eayui_core::{EayTheme, FontWeight, Gradient, NodeId, UiArena, div};
+use eayui_core::{EayTheme, FontWeight, Gradient, NodeId, Shortcut, UiArena, div};
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
@@ -47,6 +48,7 @@ const SIDEBAR_W: f32 = 232.0;
 /// Dashboard shell: sidebar navigation, navbar (breadcrumb + scan), scrolling page body.
 pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
+    arena.on_shortcut(Shortcut::primary('k'), msg(ACT_PALETTE_TOGGLE));
     let state = app.worker.state(&app.root);
     let running = app.worker.running();
     let report = match &state {
@@ -166,7 +168,6 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             format_bytes(items.iter().map(|i| i.bytes).sum())
         )
     });
-    let toast = app.worker.notice().filter(|n| n.id > app.dismissed_notice);
     let ambient_a = div()
         .absolute()
         .inset(Some(-220.0), Some(-160.0), None, None)
@@ -213,6 +214,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         .inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .bg_gradient(canvas_bg)
         .build(arena);
+    let toasts = app.toasts.view(arena, t);
     ui!(arena, t =>
         Row(w_full, h_full, bg: c.canvas, clip, children: [
             canvas_mesh,
@@ -231,22 +233,6 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                     content,
                 ]),
             ]),
-            if let Some(n) = toast {
-                Container(
-                    absolute,
-                    inset: (None, Some(t.space.lg), Some(t.space.lg), None),
-                    z_index: 300,
-                    rounded: t.radius.md,
-                    bg: c.surface,
-                    child: Toast(
-                        n.title,
-                        n.text,
-                        tone: if n.ok { ToastTone::Success } else { ToastTone::Warning },
-                        on_dismiss: msg(ACT_TOAST_DISMISS),
-                        width: 360.0,
-                    ),
-                )
-            }
             if app.palette_open {
                 global_search_modal(app, arena, t)
             }
@@ -349,6 +335,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                     labels: ("Cancel", "Move to Trash"),
                 )
             }
+            if let Some(toasts) = toasts { toasts }
         ])
     )
 }
@@ -868,7 +855,17 @@ fn ago(at: std::time::SystemTime) -> String {
     match secs {
         0..60 => "Scanned just now".into(),
         60..3600 => format!("Scanned {} min ago", secs / 60),
-        _ => format!("Scanned {} h ago", secs / 3600),
+        3600..86_400 => format!("Scanned {} h ago", secs / 3600),
+        _ => format!("Scanned {} ago", plural(secs / 86_400, "day")),
+    }
+}
+
+/// The folder `path` is in, relative to `root` when it is below it.
+fn parent_hint(path: &Path, root: &Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    match parent.strip_prefix(root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => parent.display().to_string(),
     }
 }
 

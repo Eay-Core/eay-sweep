@@ -35,6 +35,12 @@ pub(super) struct DupJob {
     progress: Arc<DupProgress>,
 }
 
+impl DupJob {
+    pub(super) fn cancel(&self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(super) enum DupOutcome {
     Ready(Arc<DuplicateReport>),
     Failed(String),
@@ -75,18 +81,25 @@ impl Worker {
         s.dup_jobs.len() + s.files_jobs.len()
     }
 
-    /// Loads the duplicate hash cache from `path` (in the background; searches started
-    /// before it loads just hash without it).
+    /// Where hashes are kept between searches.
     pub fn init_hash_cache(&self, path: Option<PathBuf>) {
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            lock(&shared).hasher = Some(Arc::new(CachedHasher::load(path)));
-        });
+        lock(&self.shared).hash_cache_path = path;
+    }
+
+    /// The hash cache, read from disk by the first search and freed after the last one.
+    fn hasher(&self) -> Arc<CachedHasher> {
+        let path = lock(&self.shared).hash_cache_path.clone();
+        let mut slot = lock(&self.hasher);
+        slot.upgrade().unwrap_or_else(|| {
+            let hasher = Arc::new(CachedHasher::load(path));
+            *slot = Arc::downgrade(&hasher);
+            hasher
+        })
     }
 
     /// Starts a background search for duplicates of at least `min_size` bytes under `root`.
     pub fn find_duplicates(&self, root: PathBuf, min_size: u64) {
-        let scanner = JwalkScanner::default();
+        let scanner = JwalkScanner::new(self.exclusions());
         let progress = Arc::new(DupProgress {
             cancel: scanner.cancel.clone(),
             ..Default::default()
@@ -103,12 +116,8 @@ impl Worker {
             };
             s.dup_jobs.insert(root.clone(), job);
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let hasher = lock(&shared)
-                .hasher
-                .clone()
-                .unwrap_or_else(|| Arc::new(CachedHasher::load(None)));
+        self.spawn(move |worker| {
+            let hasher = worker.hasher();
             let uc = FindDuplicatesUseCase::new(Arc::new(scanner), hasher.clone());
             let result = uc.find(&root, min_size, &progress);
             // Best effort: losing the cache only makes the next search slower.
@@ -118,7 +127,7 @@ impl Worker {
                 Err(_) if progress.cancel.load(Ordering::Relaxed) => DupOutcome::Cancelled,
                 Err(e) => DupOutcome::Failed(e.to_string()),
             };
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.dup_jobs.remove(&root);
             s.dup_results.insert(root, outcome);
         });
@@ -126,7 +135,7 @@ impl Worker {
 
     pub fn cancel_duplicates(&self, root: &Path) {
         if let Some(job) = lock(&self.shared).dup_jobs.get(root) {
-            job.progress.cancel.store(true, Ordering::Relaxed);
+            job.cancel();
         }
     }
 }

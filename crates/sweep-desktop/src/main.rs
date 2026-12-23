@@ -5,12 +5,14 @@
 mod actions;
 mod ids;
 mod prefs;
+mod queries;
+mod toasts;
 mod view;
 mod worker;
 
 pub use ids::*;
 
-use eayui_core::app::{EayApp, run_app};
+use eayui_core::app::{AppHandle, EayApp, run_app};
 use eayui_core::{ActionId, ColorRole, EayTheme, NodeId, Rgba, UiArena};
 use prefs::{Preferences, TOAST_DURATION_CHOICES};
 
@@ -27,23 +29,25 @@ use sweep_domain::entities::backup::{BackupMode, BackupTarget};
 use sweep_domain::entities::clutter::ClutterKind;
 use sweep_domain::entities::dev_deep::DeepCategory;
 use sweep_domain::entities::duplicates::{DuplicateReport, KeepRule, keeps_a_copy, smart_select};
-use sweep_domain::entities::file_index::{ExplorerSort, IndexEntry, SearchQuery};
+use sweep_domain::entities::file_index::{ExplorerSort, IndexEntry};
 use sweep_domain::entities::repo::RepoAgeFilter;
 use sweep_domain::entities::rules::{AutomationRule, RuleAction};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::file_kind::FileCategory;
 use sweep_domain::services::junk::JunkKind;
+use sweep_domain::value_objects::exclusions::Exclusions;
 use sweep_infrastructure::clutter::reveal_in_file_manager;
 use sweep_infrastructure::drives::{Drive, list_drives};
+use sweep_infrastructure::exclusions::{app_data_dir, exclusions_file};
 use sweep_infrastructure::history_repo::JsonHistoryRepo;
 use uuid::Uuid;
 use winit::keyboard::{ModifiersState, NamedKey};
 use worker::{
-    AppsState, ClutterState, DeepState, DupState, FilesState, IndexState, PlanState, ReposState,
-    RootState, SystemState, Worker,
+    AppsState, ClutterState, DeepState, DupState, FilesState, FolderPurpose, IndexState, PlanState,
+    ReposState, RootState, SystemState, Worker,
 };
 
-/// Typed message wrapper for `eayui 0.21.0` so existing numeric `ACT_*` IDs
+/// Typed message wrapper for eayui so existing numeric `ACT_*` IDs
 /// stay compact and collide-free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SweepMsg(pub u64);
@@ -159,6 +163,8 @@ pub const ACT_JUNK_BASE: ActionId = 10_000;
 pub const ACT_DUP_FILE_BASE: ActionId = 1_000_000;
 /// Plus the file's index in [`SweepApp::file_matches`].
 pub const ACT_FILE_BASE: ActionId = 3_000_000;
+/// Plus the file's index, when Shift is held: selects from the last picked file up to it.
+pub const ACT_FILE_RANGE_BASE: ActionId = 4_000_000;
 pub const ACT_REPO_ITEM_BASE: ActionId = 5_000_000;
 pub const ACT_APP_TRASH_BASE: ActionId = 6_000_000;
 pub const ACT_PLAN_STEP_BASE: ActionId = 7_000_000;
@@ -231,6 +237,9 @@ pub struct SweepApp {
     dup_confirm_open: bool,
     file_filter: FileFilter,
     file_selected: HashSet<PathBuf>,
+    /// The file picked last: where a Shift-click range starts.
+    file_anchor: Option<PathBuf>,
+    files_sort: ExplorerSort,
     files_confirm_open: bool,
     repo_age_filter: RepoAgeFilter,
     repo_selected: HashSet<PathBuf>,
@@ -257,6 +266,8 @@ pub struct SweepApp {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    /// The palette was just opened: its search field takes the keyboard once it exists.
+    palette_focus: std::cell::Cell<bool>,
     repo_query: String,
     app_query: String,
     files_query: String,
@@ -267,7 +278,8 @@ pub struct SweepApp {
     explorer_confirm_open: bool,
     dock_icon_set: bool,
     prefs: Preferences,
-    notice_seen_at: Option<(u64, Instant)>,
+    toasts: toasts::Toasts,
+    queries: queries::Queries,
     backup_mode: BackupMode,
     backup_compress: bool,
     backup_active_target: Option<Uuid>,
@@ -285,8 +297,6 @@ pub struct SweepApp {
     backup_dav_pass: String,
     backup_rclone_remote: String,
     backup_rclone_path: String,
-    /// Id of the last toast the user closed.
-    dismissed_notice: u64,
 }
 
 impl SweepApp {
@@ -294,7 +304,8 @@ impl SweepApp {
         let home = home_dir();
         let arg = std::env::args_os()
             .nth(1)
-            .and_then(|a| std::fs::canonicalize(a).ok());
+            .and_then(|a| std::fs::canonicalize(a).ok())
+            .map(plain_path);
         let mut roots: Vec<PathBuf> = arg.iter().cloned().collect();
         if let Some(h) = &home {
             roots.push(h.clone());
@@ -325,6 +336,8 @@ impl SweepApp {
             dup_confirm_open: false,
             file_filter: FileFilter::default(),
             file_selected: HashSet::new(),
+            file_anchor: None,
+            files_sort: ExplorerSort::SizeDesc,
             files_confirm_open: false,
             repo_age_filter: RepoAgeFilter::All,
             repo_selected: HashSet::new(),
@@ -353,6 +366,7 @@ impl SweepApp {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            palette_focus: std::cell::Cell::new(false),
             repo_query: String::new(),
             app_query: String::new(),
             files_query: String::new(),
@@ -363,7 +377,8 @@ impl SweepApp {
             explorer_confirm_open: false,
             dock_icon_set: false,
             prefs,
-            notice_seen_at: None,
+            toasts: toasts::Toasts::default(),
+            queries: queries::Queries::default(),
             backup_mode: BackupMode::Copy,
             backup_compress: false,
             backup_active_target: None,
@@ -381,13 +396,14 @@ impl SweepApp {
             backup_dav_pass: String::new(),
             backup_rclone_remote: String::new(),
             backup_rclone_path: "eay-sweep".into(),
-            dismissed_notice: 0,
         };
         app.worker
             .set_notification_prefs(app.prefs.notify_on_scan, app.prefs.notify_on_clean);
         app.worker
             .init_rules(rules_file().as_deref(), home.as_deref());
-        app.worker.init_index_cache(index_cache_file().as_deref());
+        app.worker.init_exclusions(exclusions_file());
+        app.worker.init_saved_scans(data_file("scans"));
+        app.worker.init_index_cache(data_file("file_index.bin"));
         app.worker.init_hash_cache(hash_cache_file());
         app.worker.init_backup(
             backup_targets_file().as_deref(),
@@ -398,9 +414,12 @@ impl SweepApp {
         if app.prefs.auto_check_updates {
             app.worker.check_for_updates(false);
         }
-        // An explicit folder argument means "scan this now".
+        // An explicit folder argument means "show me this one"; without it, only show what an
+        // earlier run already knows about the home folder.
         if arg.is_some() {
-            app.worker.scan(app.root.clone());
+            app.worker.open(app.root.clone());
+        } else {
+            app.worker.show_saved(app.root.clone());
         }
         app
     }
@@ -420,6 +439,7 @@ impl SweepApp {
             self.dup_selected.clear();
             self.dup_confirm_open = false;
             self.file_selected.clear();
+            self.file_anchor = None;
             self.files_confirm_open = false;
             self.clutter_selected.clear();
             self.clutter_confirm_open = false;
@@ -429,7 +449,7 @@ impl SweepApp {
         }
         self.root = root;
         if !self.worker.has_result(&self.root) {
-            self.worker.scan(self.root.clone());
+            self.worker.open(self.root.clone());
         }
         self.ensure_file_list();
     }
@@ -449,107 +469,12 @@ impl SweepApp {
         self.ensure_file_list();
     }
 
-    /// Files matching the filter, largest first; empty until the listing is ready.
-    /// Returns `(matches, from_full_index)`. When `files_query` is non-empty and the
-    /// folder index is ready, searches ALL indexed files (even < 10 MB) and still
-    /// applies the active size/age/type filters.
-    pub(crate) fn file_matches_with_source(&self) -> (Vec<ScannedFile>, bool) {
-        let now = chrono::Utc::now().timestamp();
-        let query = self.files_query.trim();
-        if !query.is_empty()
-            && let Some(idx) = self.worker.index_covering(&self.root)
-        {
-            let candidates: Vec<ScannedFile> = idx
-                .search_files(query, 500)
-                .into_iter()
-                .map(|e| ScannedFile {
-                    path: e.path.clone(),
-                    size: e.size,
-                    modified_unix: e.modified_unix,
-                    is_dir: false,
-                })
-                .collect();
-            let filtered = self
-                .file_filter
-                .apply(&candidates, now)
-                .into_iter()
-                .cloned()
-                .collect();
-            return (filtered, true);
-        }
-        let FilesState::Ready(files) = self.worker.files_state(&self.root) else {
-            return (Vec::new(), false);
-        };
-        let mut out: Vec<ScannedFile> = self
-            .file_filter
-            .apply(&files, now)
-            .into_iter()
-            .cloned()
-            .collect();
-        if !query.is_empty() {
-            let q = SearchQuery::parse(query);
-            out.retain(|f| {
-                q.matches(&IndexEntry::new(
-                    f.path.clone(),
-                    f.size,
-                    f.modified_unix,
-                    false,
-                    0,
-                ))
-            });
-        }
-        (out, false)
-    }
-
-    pub(crate) fn file_matches(&self) -> Vec<ScannedFile> {
-        self.file_matches_with_source().0
-    }
-
-    pub(crate) fn palette_file_hits(&self) -> Vec<IndexEntry> {
-        let q = self.palette_query.trim();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let Some(idx) = self.worker.index_covering(&self.root) else {
-            return Vec::new();
-        };
-        idx.search(q, 15).into_iter().cloned().collect()
-    }
-
-    pub(crate) fn explorer_entries(&self) -> Vec<IndexEntry> {
-        let Some(idx) = self
-            .worker
-            .index_covering(&self.explorer_dir)
-            .or_else(|| self.worker.index_covering(&self.root))
-        else {
-            return Vec::new();
-        };
-        let q = self.explorer_query.trim();
-        if !q.is_empty() {
-            idx.search(q, 500).into_iter().cloned().collect()
-        } else {
-            idx.children_of(&self.explorer_dir, self.explorer_sort)
-                .into_iter()
-                .cloned()
-                .collect()
-        }
-    }
-
-    pub(crate) fn explorer_selected_entry(&self) -> Option<IndexEntry> {
-        let target = self.explorer_selected.as_ref()?;
-        let idx = self
-            .worker
-            .index_covering(&self.explorer_dir)
-            .or_else(|| self.worker.index_covering(&self.root))?;
-        idx.entry(target).cloned()
-    }
-
     pub(crate) fn selected_files(&self) -> Vec<TrashItem> {
         self.file_matches()
-            .into_iter()
+            .iter()
             .filter(|f| self.file_selected.contains(&f.path))
             .map(|f| TrashItem {
-                path: f.path,
+                path: f.path.clone(),
                 bytes: f.size,
                 reason: "Large file picked with the file filter".into(),
             })
@@ -633,17 +558,52 @@ impl SweepApp {
         }
     }
 
-    fn pick_folder(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_directory(&self.root)
-            .pick_folder()
-        else {
-            return;
-        };
-        if !self.roots.contains(&dir) {
-            self.roots.insert(0, dir.clone());
+    /// Handles folders picked in a dialog since the last frame.
+    fn take_picked_folders(&mut self) {
+        for (purpose, dir) in self.worker.take_picked() {
+            match purpose {
+                FolderPurpose::Open => {
+                    if !self.roots.contains(&dir) {
+                        self.roots.insert(0, dir.clone());
+                    }
+                    self.open(dir);
+                }
+                FolderPurpose::BackupTarget => self.backup_local_path = dir.display().to_string(),
+                FolderPurpose::Exclude => self.exclude(dir),
+            }
         }
-        self.open(dir);
+    }
+
+    /// Adds `dir` to the exclusion list: it is never scanned or cleaned from now on.
+    fn exclude(&mut self, dir: PathBuf) {
+        let mut list = (*self.worker.exclusions()).clone();
+        let shown = dir.display().to_string();
+        if !list.add(dir) {
+            let why = "It is a whole drive, or already covered by an excluded folder.";
+            self.worker
+                .notify("Not excluded", format!("{shown}: {why}"), false);
+            return;
+        }
+        self.apply_exclusions(list);
+        self.worker.notify(
+            "Folder excluded",
+            format!("{shown} is no longer scanned or cleaned."),
+            true,
+        );
+    }
+
+    fn apply_exclusions(&mut self, list: Exclusions) {
+        // What is picked now may sit in a folder that just became off limits.
+        self.selected.clear();
+        self.dup_selected.clear();
+        self.file_selected.clear();
+        self.repo_selected.clear();
+        self.deep_selected.clear();
+        self.clutter_selected.clear();
+        self.plan_excluded.clear();
+        self.explorer_selected = None;
+        self.worker.set_exclusions(list, &self.root);
+        self.ensure_file_list();
     }
 
     fn toggle_group(&mut self, kind: JunkKind) {
@@ -774,23 +734,7 @@ impl EayApp for SweepApp {
             FIELD_SYS_SEARCH => self.sys_search = text.to_string(),
             FIELD_RULE_NAME => self.rule_name = text.to_string(),
             FIELD_RULE_EXTS => self.rule_exts = text.to_string(),
-            FIELD_FILES_SEARCH => {
-                self.files_query = text.to_string();
-                let scanning_root = matches!(
-                    self.worker.state(&self.root),
-                    RootState::Scanning { .. }
-                        | RootState::Ready {
-                            rescanning: Some(_),
-                            ..
-                        }
-                );
-                if !scanning_root
-                    && !self.files_query.trim().is_empty()
-                    && matches!(self.worker.index_state(&self.root), IndexState::Idle)
-                {
-                    self.worker.index_folder(self.root.clone(), false);
-                }
-            }
+            FIELD_FILES_SEARCH => self.files_query = text.to_string(),
             FIELD_EXPLORER_SEARCH => self.explorer_query = text.to_string(),
             FIELD_BACKUP_NAME => self.backup_name = text.to_string(),
             FIELD_BACKUP_LOCAL_PATH => self.backup_local_path = text.to_string(),
@@ -828,32 +772,19 @@ impl EayApp for SweepApp {
         }
     }
 
-    fn on_frame(&mut self, _arena: &mut UiArena, _animated_theme: &EayTheme) {
+    fn on_start(&mut self, handle: AppHandle) {
+        self.worker.start(move || handle.request_redraw());
+    }
+
+    fn on_frame(&mut self, arena: &mut UiArena, _animated_theme: &EayTheme) {
         if !self.dock_icon_set {
             self.dock_icon_set = true;
             set_macos_dock_icon();
         }
-        // Auto-dismiss toast notifications after the configured delay.
-        if let Some(n) = self
-            .worker
-            .notice()
-            .filter(|n| n.id > self.dismissed_notice)
-        {
-            let now = Instant::now();
-            match self.notice_seen_at {
-                Some((seen_id, seen_at)) if seen_id == n.id => {
-                    if self.prefs.toast_secs > 0
-                        && now.duration_since(seen_at) >= Duration::from_secs(self.prefs.toast_secs)
-                    {
-                        self.dismissed_notice = n.id;
-                        self.notice_seen_at = None;
-                    }
-                }
-                _ => {
-                    self.notice_seen_at = Some((n.id, now));
-                }
-            }
-        }
+        self.take_picked_folders();
+        self.sync_index();
+        self.toasts
+            .advance(arena, self.worker.take_notices(), self.prefs.toast_secs);
         if self.prefs.rule_auto_check {
             let due = self
                 .rule_last_auto_check
@@ -929,43 +860,44 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `~/Library/Application Support/eay-sweep/history.json` on macOS, `%APPDATA%` on Windows,
-/// the XDG data dir elsewhere.
+/// Drops the `\\?\` prefix `canonicalize` adds on Windows, so a folder given on the command line
+/// is the same one as when picked in a dialog.
+fn plain_path(path: PathBuf) -> PathBuf {
+    let plain = path
+        .to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
+}
+
+/// A file in the app's data folder.
+fn data_file(name: &str) -> Option<PathBuf> {
+    app_data_dir().map(|d| d.join(name))
+}
+
 fn history_file() -> Option<PathBuf> {
-    let dir = if cfg!(target_os = "macos") {
-        home_dir()?.join("Library/Application Support")
-    } else if cfg!(windows) {
-        PathBuf::from(std::env::var_os("APPDATA")?)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| Some(home_dir()?.join(".local/share")))?
-    };
-    Some(dir.join("eay-sweep/history.json"))
+    data_file("history.json")
 }
 
 fn rules_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("rules.json"))
-}
-
-fn index_cache_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("file_index.json"))
+    data_file("rules.json")
 }
 
 fn hash_cache_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("hash_cache.json"))
+    data_file("hash_cache.json")
 }
 
 fn prefs_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("preferences.json"))
+    data_file("preferences.json")
 }
 
 fn backup_targets_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("backup_targets.json"))
+    data_file("backup_targets.json")
 }
 
 fn backup_history_file() -> Option<PathBuf> {
-    history_file().map(|p| p.with_file_name("backup_history.json"))
+    data_file("backup_history.json")
 }
 
 /// Worker key for the Windows Recycle Bin.

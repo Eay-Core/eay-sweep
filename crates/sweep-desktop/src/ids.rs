@@ -10,7 +10,6 @@ pub const ACT_TRASH_CANCEL: ActionId = 5;
 pub const ACT_TRASH_CONFIRM: ActionId = 6;
 pub const ACT_SELECT_ALL: ActionId = 7;
 pub const ACT_SELECT_NONE: ActionId = 8;
-pub const ACT_TOAST_DISMISS: ActionId = 9;
 pub const ACT_SIDEBAR_TOGGLE: ActionId = 10;
 pub const ACT_OPEN_FDA: ActionId = 11;
 pub const ACT_EMPTY_TRASH_OPEN: ActionId = 12;
@@ -38,6 +37,8 @@ pub const ACT_RULE_TOGGLE_BASE: ActionId = 2_000;
 pub const ACT_PALETTE_OPEN: ActionId = 800;
 pub const ACT_PALETTE_CLOSE: ActionId = 801;
 pub const ACT_THEME_TOGGLE: ActionId = 802;
+/// `Cmd/Ctrl+K`: opens the palette, or closes it when open.
+pub const ACT_PALETTE_TOGGLE: ActionId = 803;
 pub const ACT_CHART_MODE_BASE: ActionId = 810;
 pub const ACT_AI_HEALTH_CHECK: ActionId = 820;
 pub const ACT_AI_PRESET_BASE: ActionId = 825;
@@ -99,10 +100,23 @@ pub const ACT_BACKUP_KIND_BASE: ActionId = 965;
 pub const ACT_EXPLORER_BACKUP: ActionId = 970;
 pub const ACT_EXPLORER_OFFLOAD: ActionId = 971;
 pub const ACT_BACKUP_PICK_LOCAL: ActionId = 972;
+pub const ACT_EXCLUDE_ADD: ActionId = 973;
+pub const ACT_EXPLORER_EXCLUDE: ActionId = 974;
+pub const ACT_FILES_EXPORT: ActionId = 975;
+pub const ACT_DUP_EXPORT: ActionId = 976;
+pub const ACT_FILES_SELECT_ALL: ActionId = 977;
+/// Plus the index in `ExplorerSort::ALL`.
+pub const ACT_FILES_SORT_BASE: ActionId = 980;
 pub const ACT_BACKUP_SELECT_BASE: ActionId = 2_200;
 pub const ACT_BACKUP_TEST_BASE: ActionId = 2_300;
 pub const ACT_BACKUP_DELETE_BASE: ActionId = 2_400;
 pub const ACT_BACKUP_RESTORE_BASE: ActionId = 2_500;
+/// Plus the index in the open folder's list of changes.
+pub const ACT_GROWTH_BASE: ActionId = 2_600;
+/// Plus the index in the exclusion list.
+pub const ACT_EXCLUDE_REMOVE_BASE: ActionId = 2_700;
+/// Plus the toast's id modulo [`SLOTS`].
+pub const ACT_TOAST_BASE: ActionId = 2_800;
 
 pub const FIELD_PALETTE: u64 = 1;
 pub const FIELD_REPO_SEARCH: u64 = 2;
@@ -182,6 +196,10 @@ mod tests {
         ("backup test", ACT_BACKUP_TEST_BASE, SLOTS),
         ("backup delete", ACT_BACKUP_DELETE_BASE, SLOTS),
         ("backup restore", ACT_BACKUP_RESTORE_BASE, SLOTS),
+        ("files sort", ACT_FILES_SORT_BASE, 3),
+        ("growth", ACT_GROWTH_BASE, SLOTS),
+        ("exclude remove", ACT_EXCLUDE_REMOVE_BASE, SLOTS),
+        ("toast", ACT_TOAST_BASE, SLOTS),
     ];
 
     /// Single-purpose IDs that must not fall inside any block.
@@ -191,6 +209,12 @@ mod tests {
         ("plan apply", ACT_PLAN_APPLY),
         ("rules preview", ACT_RULES_PREVIEW),
         ("palette open", ACT_PALETTE_OPEN),
+        ("palette toggle", ACT_PALETTE_TOGGLE),
+        ("exclude add", ACT_EXCLUDE_ADD),
+        ("explorer exclude", ACT_EXPLORER_EXCLUDE),
+        ("files export", ACT_FILES_EXPORT),
+        ("duplicates export", ACT_DUP_EXPORT),
+        ("files select all", ACT_FILES_SELECT_ALL),
         ("ai health", ACT_AI_HEALTH_CHECK),
         ("sys refresh", ACT_SYS_REFRESH),
         ("deep scan", ACT_DEEP_SCAN),

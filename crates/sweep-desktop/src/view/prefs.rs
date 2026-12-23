@@ -1,12 +1,12 @@
 //! Preferences page: notification behavior, toast auto-dismiss timer, updater, and theme.
 
-use super::kit;
+use super::kit::{self, ListRow};
 use crate::prefs::TOAST_DURATION_CHOICES;
 use crate::worker::APP_VERSION;
 use crate::*;
 use eayui_components::{
     Badge, BadgeTone, Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind,
-    ToggleGroup, ToggleGroupItem, ui,
+    ItemGroup, ToggleGroup, ToggleGroupItem, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 
@@ -109,5 +109,44 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         update_body,
     );
 
-    ui!(arena, t => Column(w_full, gap: t.space.md, children: [notif_card, update_card]))
+    let excluded = excluded_card(app, arena, t);
+    ui!(arena, t => Column(w_full, gap: t.space.md, children: [excluded, notif_card, update_card]))
+}
+
+/// Folders that are never scanned or cleaned.
+fn excluded_card(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let list = app.worker.exclusions();
+    let add = ui!(arena, t =>
+        Button("Add folder…", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Plus, on_click: msg(ACT_EXCLUDE_ADD))
+    );
+    let body = if list.is_empty() {
+        ui!(arena, t =>
+            Text("No excluded folders.", size: t.type_scale.small, color: t.colors.text_muted)
+        )
+    } else {
+        let rows: Vec<NodeId> = list
+            .folders()
+            .iter()
+            .take(SLOTS as usize)
+            .enumerate()
+            .map(|(i, folder)| {
+                let remove = ui!(arena, t =>
+                    Button("Remove", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_EXCLUDE_REMOVE_BASE + i as u64))
+                );
+                let path = folder.display().to_string();
+                let mut row = ListRow::new(IconKind::EyeOff, &path, "");
+                row.trailing = vec![remove];
+                row.build(arena, t)
+            })
+            .collect();
+        ItemGroup::new(rows).gap(2.0).build(arena, t)
+    };
+    kit::panel(
+        arena,
+        t,
+        "Excluded folders",
+        "Never scanned, listed or cleaned, also by the MCP server. Their size is missing from totals.",
+        Some(add),
+        body,
+    )
 }

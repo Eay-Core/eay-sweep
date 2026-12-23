@@ -15,7 +15,7 @@ The desktop UI uses [`eayui`](https://github.com/Eay-Core/eayui) from crates.io.
 ```bash
 cargo test --workspace
 cargo run -p sweep-desktop              # pick a folder in the header, then Scan
-cargo run -p sweep-desktop -- ~/Developer  # scan a folder right away
+cargo run -p sweep-desktop -- ~/Developer  # open a folder right away
 ```
 
 ### macOS app bundle
@@ -36,6 +36,10 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 **History & Undo** records every cleanup in `~/Library/Application Support/eay-sweep/history.json` (`%APPDATA%` on Windows, XDG data dir elsewhere) together with where each item landed in the Trash. Undo moves items back to their original path and never overwrites; it stops working once the Trash is emptied.
 
 **Smart File Filter** (Largest files page) lists files of 10 MB or more, narrowed by size, age (last modified) and type, for example installers untouched for a year. Matches can be moved to the Trash and undone from History.
+
+**What changed** (Overview) compares a folder with an earlier scan. Reports are kept in `scans/` next to the history, so a folder you scanned before opens at once.
+
+**Excluded folders** (Preferences) are never scanned, listed or cleaned, also by the MCP server. The list is `exclusions.json` next to the history.
 
 **Drives** lists every mounted drive with its free space (sidebar and Overview); click one to scan it.
 

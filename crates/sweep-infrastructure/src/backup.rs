@@ -7,6 +7,7 @@
 //! Includes optional `.tar.gz` compression, BLAKE3 checksum verification, and strict
 //! verify-before-trash offload semantics.
 
+use crate::exclusions::guard;
 use crate::trash_executor::TrashExecutor;
 use chrono::Utc;
 use std::fs;
@@ -17,6 +18,7 @@ use sweep_application::ports::FileOperationPort;
 use sweep_domain::entities::action_plan::{ActionOperation, ActionStep, RiskLevel};
 use sweep_domain::entities::backup::{BackupMode, BackupRecord, BackupTarget, BackupTargetConfig};
 use sweep_domain::services::safety_guard::SafetyGuard;
+use sweep_domain::value_objects::exclusions::Exclusions;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -188,8 +190,14 @@ pub async fn run_backup(
     source: &Path,
     mode: BackupMode,
     compress: bool,
+    exclusions: &Exclusions,
 ) -> Result<BackupRecord, String> {
     SafetyGuard::validate_path(source).map_err(|e| e.to_string())?;
+    if mode == BackupMode::Offload {
+        // Refuse before uploading: offloading ends by trashing the source.
+        guard(exclusions, source)
+            .map_err(|e| format!("Cannot offload {}: {e}", source.display()))?;
+    }
     if !source.exists() {
         return Err(format!("Source does not exist: {}", source.display()));
     }
@@ -235,10 +243,12 @@ pub async fn run_backup(
             risk_level: RiskLevel::Safe,
             reason: format!("Offloaded to {} ({})", cfg.name, remote_location),
         };
-        TrashExecutor
-            .execute_step(&step)
-            .await
-            .map_err(|e| format!("Backup verified at {remote_location}, but Trash failed: {e}"))?;
+        TrashExecutor {
+            exclusions: exclusions.clone(),
+        }
+        .execute_step(&step)
+        .await
+        .map_err(|e| format!("Backup verified at {remote_location}, but Trash failed: {e}"))?;
         offloaded = true;
     }
 
@@ -888,7 +898,13 @@ mod tests {
             .build()
             .unwrap();
         let rec = rt
-            .block_on(run_backup(&cfg, &src, BackupMode::Copy, false))
+            .block_on(run_backup(
+                &cfg,
+                &src,
+                BackupMode::Copy,
+                false,
+                &Exclusions::default(),
+            ))
             .unwrap();
         assert!(Path::new(&rec.remote_location).is_file());
         assert!(rec.can_restore_local);
@@ -938,7 +954,13 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let res = rt.block_on(run_backup(&cfg, &src, BackupMode::Offload, false));
+        let res = rt.block_on(run_backup(
+            &cfg,
+            &src,
+            BackupMode::Offload,
+            false,
+            &Exclusions::default(),
+        ));
         let still_there = fs::read(&src).ok();
         let _ = fs::remove_dir_all(&base);
         assert!(res.is_err());

@@ -1,5 +1,5 @@
-use crate::fs_util::write_atomic;
-use serde::{Deserialize, Serialize};
+use crate::fs_util::write_atomic_with;
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -26,7 +26,7 @@ impl ContentHasherPort for Blake3Hasher {
     }
 }
 
-/// One remembered hash. A file counts as unchanged while its size and mtime match.
+/// One remembered hash as stored on disk.
 #[derive(Serialize, Deserialize, Clone)]
 struct CacheEntry {
     path: PathBuf,
@@ -38,11 +38,19 @@ struct CacheEntry {
 
 type CacheKey = (PathBuf, Option<u64>);
 
+/// A file counts as unchanged while its size and mtime match.
+#[derive(Clone, Copy)]
+struct Known {
+    size: u64,
+    mtime_ns: u64,
+    hash: [u8; 32],
+}
+
 /// [`Blake3Hasher`] that remembers hashes in a JSON file, so rescanning the same
 /// folder for duplicates only reads files that changed. Share one per process.
 pub struct CachedHasher {
     path: Option<PathBuf>,
-    entries: Mutex<HashMap<CacheKey, CacheEntry>>,
+    entries: Mutex<HashMap<CacheKey, Known>>,
 }
 
 impl CachedHasher {
@@ -54,7 +62,15 @@ impl CachedHasher {
             .and_then(|b| serde_json::from_slice::<Vec<CacheEntry>>(&b).ok())
             .unwrap_or_default()
             .into_iter()
-            .map(|e| ((e.path.clone(), e.limit), e))
+            .filter_map(|e| {
+                let hash = *blake3::Hash::from_hex(&e.hash).ok()?.as_bytes();
+                let known = Known {
+                    size: e.size,
+                    mtime_ns: e.mtime_ns,
+                    hash,
+                };
+                Some(((e.path, e.limit), known))
+            })
             .collect();
         Self {
             path,
@@ -68,10 +84,18 @@ impl CachedHasher {
             return Ok(());
         };
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, e| stamp(&e.path) == Some((e.size, e.mtime_ns)));
-        let list: Vec<&CacheEntry> = entries.values().collect();
-        let json = serde_json::to_vec(&list).map_err(std::io::Error::other)?;
-        write_atomic(path, &json)
+        entries.retain(|(path, _), e| stamp(path) == Some((e.size, e.mtime_ns)));
+        write_atomic_with(path, |w| {
+            let mut json = serde_json::Serializer::new(w);
+            json.collect_seq(entries.iter().map(|((path, limit), e)| CacheEntry {
+                path: path.clone(),
+                limit: *limit,
+                size: e.size,
+                mtime_ns: e.mtime_ns,
+                hash: blake3::Hash::from_bytes(e.hash).to_hex().to_string(),
+            }))
+            .map_err(std::io::Error::other)
+        })
     }
 }
 
@@ -96,20 +120,17 @@ impl ContentHasherPort for CachedHasher {
         let lock = || self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = lock().get(&key)
             && (e.size, e.mtime_ns) == (size, mtime_ns)
-            && let Ok(h) = blake3::Hash::from_hex(&e.hash)
         {
-            return Ok(*h.as_bytes());
+            return Ok(e.hash);
         }
         // Hash outside the lock so rayon threads don't serialize on it.
         let hash = Blake3Hasher.hash(path, limit)?;
-        let entry = CacheEntry {
-            path: key.0.clone(),
-            limit,
+        let known = Known {
             size,
             mtime_ns,
-            hash: blake3::Hash::from_bytes(hash).to_hex().to_string(),
+            hash,
         };
-        lock().insert(key, entry);
+        lock().insert(key, known);
         Ok(hash)
     }
 }
