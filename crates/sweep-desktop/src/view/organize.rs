@@ -17,11 +17,17 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let folder = super::root_label(&app.root);
 
-    let guard_pill = Status::new("SafetyGuard active", StatusKind::Online).build(arena, t);
+    let guard_pill = Status::new("SafetyGuard active", StatusKind::Online)
+        .pulse(false)
+        .build(arena, t);
     let ai_status = match app.worker.ai_health() {
-        Some(Ok(msg)) => Status::new(msg, StatusKind::Online).build(arena, t),
+        Some(Ok(msg)) => Status::new(msg, StatusKind::Online)
+            .pulse(false)
+            .build(arena, t),
         Some(Err(msg)) => Status::new(msg, StatusKind::Offline).build(arena, t),
-        None => Status::new("eay-core unchecked", StatusKind::Building).build(arena, t),
+        None => Status::new("eay-core unchecked", StatusKind::Building)
+            .pulse(false)
+            .build(arena, t),
     };
     let check_btn = Button::new("Check eay-core")
         .variant(ButtonVariant::Ghost)

@@ -3,12 +3,13 @@
 
 use super::icons;
 use super::kit;
-use super::{plural, progress, root_label};
+use super::{fmt_count, parent_hint, plural, progress, root_label};
 use crate::worker::IndexState;
 use crate::*;
 use eayui_components::{
-    Badge, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize, Icon,
-    IconKind, TextInput, ToggleGroup, ToggleGroupItem, VirtualList, ui,
+    Badge, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant, ControlSize,
+    DescriptionItem, DescriptionList, Icon, IconKind, TextInput, ToggleGroup, ToggleGroupItem,
+    VirtualList, ui,
 };
 use eayui_core::{EayTheme, FontWeight, NodeId, UiArena};
 use std::path::Path;
@@ -21,13 +22,19 @@ const INSPECTOR_W: f32 = 300.0;
 
 pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let index_state = app.worker.index_state(&app.root);
+    let target = app.explorer_root();
+    let index_state = app.worker.index_state(target);
     let covering = app.worker.index_covering(&app.explorer_dir);
 
     let Some(idx) = covering else {
         let intro = format!(
-            "Build a fast in-memory index of {} to browse folders, see recursive sizes, and search globally with Cmd+K.",
-            root_label(&app.root)
+            "Lists every file in {} so you can browse folders, see their full sizes and search with {}+K.",
+            root_label(target),
+            if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            }
         );
         return match index_state {
             IndexState::Running { started, entries } => {
@@ -134,7 +141,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let total_bytes: u64 = if app.explorer_query.trim().is_empty() {
         entries.iter().map(|e| e.size).sum::<u64>().max(1)
     } else {
-        idx.root_size.max(1)
+        idx.total_size().max(1)
     };
     let max_entry = entries.iter().map(|e| e.size).max().unwrap_or(1).max(1);
     let selected_path = app.explorer_selected.clone();
@@ -149,7 +156,8 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         };
         kit::empty(arena, t, IconKind::Folder, "Nothing here", msg, Vec::new())
     } else {
-        let list_h = (entries.len() as f32 * ROW_H).min((arena.viewport_height - 340.0).max(320.0));
+        let list_h =
+            kit::list_height(entries.len(), ROW_H).min((arena.viewport_height - 340.0).max(320.0));
         let vlist = ui!(arena, t =>
             VirtualList(entries.len(), ROW_H, list_h, SCROLL_EXPLORER, |a: &mut UiArena, t: &EayTheme, i: usize| {
                 let e = &entries[i];
@@ -165,18 +173,11 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 let date = chrono::DateTime::from_timestamp(e.modified_unix, 0)
                     .map_or_else(|| "—".into(), |d| d.format("%Y-%m-%d").to_string());
                 let sub = if is_searching {
-                    e.parent
-                        .strip_prefix(&root)
-                        .ok()
-                        .map(|p| p.display().to_string())
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| e.parent.display().to_string())
+                    parent_hint(&e.path, &root)
                 } else if e.is_dir {
                     format!("{} · modified {date}", plural(e.child_count as u64, "item"))
-                } else if !e.ext.is_empty() {
-                    format!("{} · modified {date}", e.ext.to_uppercase())
                 } else {
-                    format!("File · modified {date}")
+                    format!("{} · modified {date}", e.kind_label())
                 };
                 let row_bg = if selected {
                     t.colors.elevated
@@ -194,8 +195,8 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                         child: Row(h: ROW_H, w_full, gap: t.space.sm, items_center, children: [
                             Icon(icon, size: 16.0, color: tint.unwrap_or(t.colors.text_muted)),
                             Column(grow: 1.0, min_w: 0.0, gap: 1.0, children: [
-                                Text(e.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }),
-                                Text(sub, size: t.type_scale.caption, color: t.colors.text_muted),
+                                Text(e.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }, max_lines: 1),
+                                Text(sub, size: t.type_scale.caption, color: t.colors.text_muted, max_lines: 1),
                             ]),
                             Container(w: 96.0, h: 6.0, rounded: 3.0, bg: t.colors.elevated, clip, child:
                                 Row(w_full, h: 6.0, children: [
@@ -224,12 +225,16 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 format_bytes(total_bytes)
             )
         };
-        let trunc_note = if idx.truncated {
-            "Index capped at 200k entries"
+        let listed = indexed_ago(idx.built_unix());
+        let note = if idx.truncated() {
+            format!(
+                "{listed} · only the first {} items are listed; folder sizes include everything",
+                fmt_count(idx.len() as u64)
+            )
         } else {
-            "Click or ↑↓ to inspect · Enter or › to open"
+            format!("{listed} · Click or ↑↓ to inspect · Enter or › to open")
         };
-        kit::panel(arena, t, &subtitle, trunc_note, None, vlist)
+        kit::panel(arena, t, &subtitle, &note, None, vlist)
     };
 
     let selected_entry = app.explorer_selected_entry();
@@ -243,6 +248,17 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     );
 
     ui!(arena, t => Column(w_full, gap: t.space.md, children: [top_bar, split]))
+}
+
+/// `Listed 5 min ago`: how old the index is.
+fn indexed_ago(built_unix: i64) -> String {
+    let secs = (chrono::Utc::now().timestamp() - built_unix).max(0);
+    match secs {
+        0..60 => "Listed just now".into(),
+        60..3600 => format!("Listed {} min ago", secs / 60),
+        3600..86_400 => format!("Listed {} h ago", secs / 3600),
+        _ => format!("Listed {} ago", plural(secs as u64 / 86_400, "day")),
+    }
 }
 
 fn inspector_panel(
@@ -266,13 +282,6 @@ fn inspector_panel(
     } else {
         icons::file_icon(&e.path)
     };
-    let kind_label = if e.is_dir {
-        "Folder".to_string()
-    } else if !e.ext.is_empty() {
-        e.ext.to_uppercase()
-    } else {
-        "File".to_string()
-    };
     let date = chrono::DateTime::from_timestamp(e.modified_unix, 0).map_or_else(
         || "Unknown".into(),
         |d| d.format("%Y-%m-%d %H:%M").to_string(),
@@ -280,29 +289,20 @@ fn inspector_panel(
     let share = e.size as f32 / parent_total.max(1) as f32 * 100.0;
     let path_str = e.path.display().to_string();
 
-    let stat_row = |arena: &mut UiArena, t: &EayTheme, k: &str, v: String| {
-        ui!(arena, t =>
-            Row(w_full, gap: t.space.sm, items_center, children: [
-                Text(k, size: t.type_scale.caption, color: t.colors.text_muted),
-                Container(grow: 1.0, min_w: 0.0),
-                Text(v, size: t.type_scale.caption, weight: SemiBold),
-            ])
-        )
-    };
-
-    let r_size = stat_row(arena, t, "Size on disk", format_bytes(e.size));
-    let r_share = stat_row(arena, t, "Share", format!("{share:.1}%"));
-    let r_mod = stat_row(arena, t, "Modified", date);
-    let r_items = if e.is_dir {
-        Some(stat_row(
-            arena,
-            t,
-            "Direct items",
-            format!("{}", e.child_count),
-        ))
-    } else {
-        None
-    };
+    let mut items = vec![
+        DescriptionItem::new("Size on disk", format_bytes(e.size)),
+        DescriptionItem::new("Share", format!("{share:.1}%")),
+        DescriptionItem::new("Modified", date),
+    ];
+    if e.is_dir {
+        let n = fmt_count(e.child_count as u64);
+        items.push(DescriptionItem::new("Direct items", n));
+    }
+    let details = DescriptionList::new(items)
+        .columns(1)
+        .labels_beside(true)
+        .compact(true)
+        .build(arena, t);
 
     let primary_open = if e.is_dir {
         ui!(arena, t =>
@@ -319,19 +319,14 @@ fn inspector_panel(
             Row(w_full, gap: t.space.sm, items_center, children: [
                 Icon(icon, size: 22.0, color: tint.unwrap_or(c.text_muted)),
                 Column(grow: 1.0, min_w: 0.0, gap: 2.0, children: [
-                    Text(e.name.clone(), size: t.type_scale.body, weight: SemiBold),
-                    Badge(kind_label, tone: if e.is_dir { BadgeTone::Info } else { BadgeTone::Neutral }),
+                    Text(e.name.clone(), size: t.type_scale.body, weight: SemiBold, max_lines: 2),
+                    Badge(e.kind_label(), tone: if e.is_dir { BadgeTone::Info } else { BadgeTone::Neutral }),
                 ]),
             ]),
             Container(w_full, p: t.space.xs, rounded: t.radius.sm, bg: c.elevated, child:
                 Text(path_str, size: t.type_scale.caption, color: c.text_muted)
             ),
-            Column(w_full, gap: t.space.xs, children: [
-                r_size,
-                r_share,
-                r_mod,
-                if let Some(ri) = r_items { ri }
-            ]),
+            details,
             Column(w_full, gap: t.space.xs, children: [
                 primary_open,
                 Button(
@@ -351,6 +346,9 @@ fn inspector_panel(
                 Button("Scan from here", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::Search, on_click: msg(ACT_EXPLORER_SCAN_HERE)),
                 Button("Backup to cloud", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::CloudUpload, on_click: msg(ACT_EXPLORER_BACKUP)),
                 Button("Offload (free space)", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Archive, on_click: msg(ACT_EXPLORER_OFFLOAD)),
+                if e.is_dir {
+                    Button("Exclude folder", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::EyeOff, on_click: msg(ACT_EXPLORER_EXCLUDE))
+                }
                 Button("Move to Trash", variant: ButtonVariant::Danger, size: ControlSize::Sm, leading_icon: IconKind::Trash2, on_click: msg(ACT_EXPLORER_TRASH_OPEN)),
             ]),
         ])

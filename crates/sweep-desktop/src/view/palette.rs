@@ -1,4 +1,4 @@
-//! Command palette and global file search (`Cmd+K`).
+//! Command palette and global file search (`Cmd/Ctrl+K`).
 
 use super::*;
 use crate::*;
@@ -86,7 +86,7 @@ pub fn palette_resolved_action(app: &SweepApp, selected: usize) -> Option<Action
     }
 }
 
-/// Global instant search & command launcher (`Cmd+K`): searches indexed files/folders
+/// Global instant search & command launcher (`Cmd/Ctrl+K`): searches indexed files/folders
 /// (supporting `ext:dmg`, `*.pdf`, `>100mb`, `is:dir`) alongside pages & commands.
 pub(super) fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
@@ -117,13 +117,7 @@ pub(super) fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTh
             } else {
                 icons::file_icon(&entry.path)
             };
-            let folder_hint = entry
-                .parent
-                .strip_prefix(&app.root)
-                .ok()
-                .map(|p| p.display().to_string())
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| entry.parent.display().to_string());
+            let folder_hint = parent_hint(&entry.path, &app.root);
             let size_label = format_bytes(entry.size);
             let bg = if selected { c.elevated } else { c.surface };
             rows.push(ui!(arena, t =>
@@ -137,10 +131,10 @@ pub(super) fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTh
                     child: Row(w_full, gap: t.space.sm, items_center, children: [
                         Icon(icon, size: 16.0, color: tint.unwrap_or(c.text_muted)),
                         Column(grow: 1.0, min_w: 0.0, gap: 1.0, children: [
-                            Text(entry.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }),
-                            Text(folder_hint, size: t.type_scale.caption, color: c.text_muted),
+                            Text(entry.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }, max_lines: 1),
+                            Text(folder_hint, size: t.type_scale.caption, color: c.text_muted, max_lines: 1),
                         ]),
-                        Badge(if entry.is_dir { "Folder" } else if !entry.ext.is_empty() { entry.ext.as_str() } else { "File" }, tone: BadgeTone::Neutral),
+                        Badge(entry.kind_label(), tone: BadgeTone::Neutral),
                         Text(size_label, size: t.type_scale.caption, weight: SemiBold, color: c.text_secondary),
                         Button("", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::ExternalLink, on_click: msg(ACT_PALETTE_REVEAL_BASE + i as u64)),
                         Button("", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::Copy, on_click: msg(ACT_PALETTE_COPY_BASE + i as u64)),
@@ -189,17 +183,18 @@ pub(super) fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTh
     }
 
     let index_status = match app.worker.index_state(&app.root) {
-        IndexState::Running { entries, .. } => format!("Indexing… {entries} items"),
+        IndexState::Running { entries, .. } => format!("Indexing… {} items", fmt_count(entries)),
         IndexState::Ready(idx) => {
-            if idx.truncated {
-                format!("Indexed {}+ items (capped)", idx.entries.len())
+            let n = fmt_count(idx.len() as u64);
+            if idx.truncated() {
+                format!("Indexed the first {n} items")
             } else {
-                format!("Indexed {} items", idx.entries.len())
+                format!("Indexed {n} items")
             }
         }
         IndexState::Failed(e) => format!("Index error: {e}"),
         IndexState::Cancelled => "Index cancelled".into(),
-        IndexState::Idle => "Index idle — press Cmd+K or open Explorer".into(),
+        IndexState::Idle => "File search starts after the scan".into(),
     };
 
     let list_col = div().col().w_full().gap(2.0).children(rows).build(arena);
@@ -209,6 +204,9 @@ pub(super) fn global_search_modal(app: &SweepApp, arena: &mut UiArena, t: &EayTh
         .field_id(FIELD_PALETTE)
         .size(ControlSize::Sm)
         .build(arena, t);
+    if app.palette_focus.take() {
+        arena.focus_auto_field(FIELD_PALETTE);
+    }
     let modal_card = ui!(arena, t =>
         Container(
             w: modal_w,

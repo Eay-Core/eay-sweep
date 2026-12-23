@@ -1,8 +1,42 @@
 //! `SweepApp::on_action`: what every button and menu item does.
 
 use crate::*;
+use sweep_application::use_cases::export_csv::{FileRow, duplicates_csv, files_csv};
 
 impl SweepApp {
+    /// Moves the Explorer to `dir`. Going above the open folder makes `dir` the open folder,
+    /// unless the index in memory already covers it.
+    fn browse(&mut self, dir: PathBuf) {
+        self.explorer_selected = None;
+        self.explorer_query.clear();
+        if !dir.starts_with(&self.root) && self.worker.index_covering(&dir).is_none() {
+            self.root = dir.clone();
+        }
+        self.explorer_dir = dir;
+    }
+
+    /// Exports what the Largest files page lists right now.
+    fn export_files(&self) {
+        let csv = if self.files_filtered() {
+            files_csv(self.file_matches().iter().map(|f| FileRow {
+                path: &f.path,
+                bytes: f.size,
+                modified_unix: Some(f.modified_unix),
+            }))
+        } else {
+            let csv = self.with_report(|r| {
+                files_csv(r.largest_files.iter().map(|f| FileRow {
+                    path: &f.path,
+                    bytes: f.bytes,
+                    modified_unix: None,
+                }))
+            });
+            let Some(csv) = csv else { return };
+            csv
+        };
+        self.worker.export_csv("largest-files.csv", csv);
+    }
+
     pub(crate) fn on_action(&mut self, action: ActionId) {
         let index = |base: ActionId| (action - base) as usize;
         if self.drives_at.elapsed() > DRIVES_TTL {
@@ -13,23 +47,16 @@ impl SweepApp {
             ACT_SCAN => self.rescan(),
             ACT_PALETTE_OPEN => {
                 self.palette_open = true;
+                self.palette_focus.set(true);
                 self.palette_query.clear();
                 self.palette_selected = 0;
-                // Only warm the file index when no disk scan is competing on this root.
-                let scanning_root = matches!(
-                    self.worker.state(&self.root),
-                    RootState::Scanning { .. }
-                        | RootState::Ready {
-                            rescanning: Some(_),
-                            ..
-                        }
-                );
-                if !scanning_root
-                    && matches!(self.worker.index_state(&self.root), IndexState::Idle)
-                    && self.worker.index_covering(&self.root).is_none()
-                {
-                    self.worker.index_folder(self.root.clone(), false);
-                }
+            }
+            ACT_PALETTE_TOGGLE => {
+                self.on_action(if self.palette_open {
+                    ACT_PALETTE_CLOSE
+                } else {
+                    ACT_PALETTE_OPEN
+                });
             }
             ACT_PALETTE_CLOSE => {
                 self.palette_open = false;
@@ -45,7 +72,7 @@ impl SweepApp {
                 }
             }
             ACT_CANCEL_SCAN => self.worker.cancel(&self.root),
-            ACT_PICK_FOLDER => self.pick_folder(),
+            ACT_PICK_FOLDER => self.worker.pick_folder(FolderPurpose::Open, &self.root),
             ACT_TRASH_OPEN => self.confirm_open = !self.selected.is_empty(),
             ACT_TRASH_CANCEL => self.confirm_open = false,
             ACT_TRASH_CONFIRM => {
@@ -108,6 +135,7 @@ impl SweepApp {
             }
             ACT_FILES_REFRESH => {
                 self.file_selected.clear();
+                self.file_anchor = None;
                 self.worker.list_files(self.root.clone());
             }
             ACT_FILES_CANCEL => self.worker.cancel_files(&self.root),
@@ -127,8 +155,8 @@ impl SweepApp {
                 self.selected = all.unwrap_or_default();
             }
             ACT_SELECT_NONE => self.selected.clear(),
-            ACT_TOAST_DISMISS => {
-                self.dismissed_notice = self.worker.notice().map_or(0, |n| n.id);
+            a if (ACT_TOAST_BASE..ACT_TOAST_BASE + SLOTS).contains(&a) => {
+                self.toasts.dismiss(a - ACT_TOAST_BASE);
             }
             ACT_SIDEBAR_TOGGLE => self.sidebar_collapsed = !self.sidebar_collapsed,
             a if (ACT_PAGE_BASE..ACT_PAGE_BASE + PAGE_COUNT as u64).contains(&a) => {
@@ -148,13 +176,8 @@ impl SweepApp {
                     && matches!(self.worker.deep_state(), DeepState::Idle)
                 {
                     self.worker.scan_deep_dev();
-                } else if self.page == PAGE_EXPLORER {
-                    if !self.explorer_dir.starts_with(&self.root) {
-                        self.explorer_dir = self.root.clone();
-                    }
-                    if self.worker.index_covering(&self.explorer_dir).is_none() {
-                        self.worker.index_folder(self.root.clone(), false);
-                    }
+                } else if self.page == PAGE_EXPLORER && !self.explorer_dir.starts_with(&self.root) {
+                    self.explorer_dir = self.root.clone();
                 }
             }
             ACT_REPOS_SCAN => {
@@ -417,9 +440,8 @@ impl SweepApp {
                 }
             }
             ACT_BACKUP_PICK_LOCAL => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    self.backup_local_path = dir.display().to_string();
-                }
+                self.worker
+                    .pick_folder(FolderPurpose::BackupTarget, &self.root);
             }
             ACT_BACKUP_ADD_TARGET => {
                 let target = match self.backup_form_kind {
@@ -599,25 +621,17 @@ impl SweepApp {
                 self.explorer_selected = None;
                 self.explorer_query.clear();
                 self.page = PAGE_EXPLORER;
-                if self.worker.index_covering(&self.root).is_none() {
-                    self.worker.index_folder(self.root.clone(), false);
-                }
             }
             ACT_INDEX_REFRESH => {
-                self.worker.index_folder(self.root.clone(), true);
+                self.worker
+                    .index_folder(self.explorer_root().to_path_buf(), true);
             }
-            ACT_INDEX_CANCEL => self.worker.cancel_index(&self.root),
+            ACT_INDEX_CANCEL => self.worker.cancel_index(self.explorer_root()),
             ACT_FILES_CLEAR_QUERY => self.files_query.clear(),
             ACT_EXPLORER_CLEAR_QUERY => self.explorer_query.clear(),
             ACT_EXPLORER_UP => {
                 if let Some(parent) = self.explorer_dir.parent().map(Path::to_path_buf) {
-                    self.explorer_dir = parent.clone();
-                    self.explorer_selected = None;
-                    self.explorer_query.clear();
-                    if self.worker.index_covering(&parent).is_none() {
-                        self.root = parent.clone();
-                        self.worker.index_folder(parent, false);
-                    }
+                    self.browse(parent);
                 }
             }
             a if (ACT_EXPLORER_SORT_BASE..ACT_EXPLORER_SORT_BASE + 3).contains(&a) => {
@@ -659,12 +673,55 @@ impl SweepApp {
             }
             ACT_EXPLORER_SCAN_HERE => {
                 if let Some(entry) = self.explorer_selected_entry() {
-                    let dir = if entry.is_dir {
-                        entry.path
-                    } else {
-                        entry.parent
-                    };
+                    let dir = entry.folder().to_path_buf();
                     self.page = PAGE_OVERVIEW;
+                    self.open(dir);
+                }
+            }
+            ACT_EXCLUDE_ADD => self.worker.pick_folder(FolderPurpose::Exclude, &self.root),
+            a if (ACT_EXCLUDE_REMOVE_BASE..ACT_EXCLUDE_REMOVE_BASE + SLOTS).contains(&a) => {
+                let mut list = (*self.worker.exclusions()).clone();
+                if list.remove(index(ACT_EXCLUDE_REMOVE_BASE)).is_some() {
+                    self.apply_exclusions(list);
+                }
+            }
+            ACT_EXPLORER_EXCLUDE => {
+                if let Some(entry) = self.explorer_selected_entry()
+                    && entry.is_dir
+                {
+                    self.exclude(entry.path);
+                }
+            }
+            ACT_FILES_EXPORT => self.export_files(),
+            ACT_DUP_EXPORT => {
+                if let Some(r) = self.dup_report() {
+                    self.worker.export_csv("duplicates.csv", duplicates_csv(&r));
+                }
+            }
+            a if (ACT_FILES_SORT_BASE..ACT_FILES_SORT_BASE + 3).contains(&a) => {
+                if let Some(&sort) = ExplorerSort::ALL.get(index(ACT_FILES_SORT_BASE)) {
+                    self.files_sort = sort;
+                }
+            }
+            ACT_FILES_SELECT_ALL => {
+                let files = self.file_matches();
+                if files.iter().all(|f| self.file_selected.contains(&f.path)) {
+                    self.file_selected.clear();
+                } else {
+                    self.file_selected = files.iter().map(|f| f.path.clone()).collect();
+                }
+            }
+            a if (ACT_GROWTH_BASE..ACT_GROWTH_BASE + SLOTS).contains(&a) => {
+                let dir = self
+                    .worker
+                    .growth(&self.root)
+                    .and_then(|g| {
+                        g.changes
+                            .get(index(ACT_GROWTH_BASE))
+                            .map(|c| c.path.clone())
+                    })
+                    .filter(|p| p.is_dir());
+                if let Some(dir) = dir {
                     self.open(dir);
                 }
             }
@@ -700,9 +757,6 @@ impl SweepApp {
                     self.explorer_selected = Some(path);
                     self.explorer_query.clear();
                     self.page = PAGE_EXPLORER;
-                    if self.worker.index_covering(&self.root).is_none() {
-                        self.worker.index_folder(self.root.clone(), false);
-                    }
                 }
             }
             a if a >= ACT_PALETTE_COPY_BASE => {
@@ -732,12 +786,7 @@ impl SweepApp {
             }
             a if a >= ACT_PALETTE_FILE_BASE => {
                 if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_FILE_BASE)) {
-                    let target_dir = if entry.is_dir {
-                        entry.path.clone()
-                    } else {
-                        entry.parent.clone()
-                    };
-                    self.explorer_dir = target_dir;
+                    self.explorer_dir = entry.folder().to_path_buf();
                     self.explorer_selected = Some(entry.path.clone());
                     self.explorer_query.clear();
                     self.page = PAGE_EXPLORER;
@@ -749,13 +798,7 @@ impl SweepApp {
                 let crumbs: Vec<&Path> = self.explorer_dir.ancestors().collect();
                 if let Some(dir) = crumbs.iter().rev().nth(index(ACT_EXPLORER_CRUMB_BASE)) {
                     let target = dir.to_path_buf();
-                    self.explorer_dir = target.clone();
-                    self.explorer_selected = None;
-                    self.explorer_query.clear();
-                    if self.worker.index_covering(&target).is_none() {
-                        self.root = target.clone();
-                        self.worker.index_folder(target, false);
-                    }
+                    self.browse(target);
                 }
             }
             a if a >= ACT_EXPLORER_ROW_BASE => {
@@ -905,11 +948,24 @@ impl SweepApp {
                     self.expanded.insert(kind);
                 }
             }
+            a if a >= ACT_FILE_RANGE_BASE => {
+                let files = self.file_matches();
+                let to = index(ACT_FILE_RANGE_BASE);
+                let from = files
+                    .iter()
+                    .position(|f| Some(&f.path) == self.file_anchor.as_ref())
+                    .unwrap_or(to);
+                if let Some(range) = files.get(from.min(to)..=from.max(to)) {
+                    self.file_selected
+                        .extend(range.iter().map(|f| f.path.clone()));
+                }
+            }
             a if a >= ACT_FILE_BASE => {
-                if let Some(f) = self.file_matches().get(index(ACT_FILE_BASE))
-                    && !self.file_selected.remove(&f.path)
-                {
-                    self.file_selected.insert(f.path.clone());
+                if let Some(f) = self.file_matches().get(index(ACT_FILE_BASE)) {
+                    if !self.file_selected.remove(&f.path) {
+                        self.file_selected.insert(f.path.clone());
+                    }
+                    self.file_anchor = Some(f.path.clone());
                 }
             }
             a if a >= ACT_DUP_FILE_BASE => self.toggle_dup_file(index(ACT_DUP_FILE_BASE)),

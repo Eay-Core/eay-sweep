@@ -1,5 +1,6 @@
 //! Dry-run `ActionPlan` generation (local smart tidy + `eay-core` HTTP client) and execution.
 
+use crate::exclusions::guard;
 use crate::trash_executor::TrashExecutor;
 use std::fs;
 use std::io::{Read, Write};
@@ -11,6 +12,7 @@ use sweep_domain::entities::action_plan::{ActionOperation, ActionPlan, ActionSte
 use sweep_domain::entities::history::{CleanupRecord, HistoryItemKind, TrashedItem};
 use sweep_domain::services::file_kind::{FileCategory, categorize};
 use sweep_domain::services::safety_guard::SafetyGuard;
+use sweep_domain::value_objects::exclusions::Exclusions;
 use uuid::Uuid;
 
 pub const DEFAULT_EAY_CORE_URL: &str = "http://127.0.0.1:20129";
@@ -184,6 +186,7 @@ pub fn check_eay_core_health(endpoint: &str) -> Result<String, String> {
 pub async fn execute_plan_steps(
     root: &Path,
     steps: &[ActionStep],
+    exclusions: &Exclusions,
 ) -> Result<(usize, Vec<String>, Option<CleanupRecord>), String> {
     let plan = ActionPlan {
         plan_id: Uuid::new_v4(),
@@ -193,12 +196,22 @@ pub async fn execute_plan_steps(
     };
     SafetyGuard::validate_plan(&plan).map_err(|e| e.to_string())?;
 
-    let trash = TrashExecutor;
+    let trash = TrashExecutor {
+        exclusions: exclusions.clone(),
+    };
     let mut succeeded = 0usize;
     let mut errors = Vec::new();
     let mut history_items = Vec::new();
 
     for step in steps {
+        let paths = std::iter::once(&step.source_path).chain(&step.destination_path);
+        if let Some((path, e)) = paths
+            .filter_map(|p| Some((p, guard(exclusions, p).err()?)))
+            .next()
+        {
+            errors.push(format!("{}: {e}", path.display()));
+            continue;
+        }
         match step.operation {
             ActionOperation::Trash => {
                 let bytes = fs::metadata(&step.source_path)
@@ -538,7 +551,15 @@ mod tests {
             reason: "Group into Documents/".into(),
         };
 
-        let (ok, errs, rec) = execute_plan_steps(&base, &[step]).await.unwrap();
+        let blocked = Exclusions::new([base.join("Documents")]);
+        let (ok, errs, rec) = execute_plan_steps(&base, std::slice::from_ref(&step), &blocked)
+            .await
+            .unwrap();
+        assert!(ok == 0 && errs.len() == 1 && rec.is_none() && src.exists());
+
+        let (ok, errs, rec) = execute_plan_steps(&base, &[step], &Exclusions::default())
+            .await
+            .unwrap();
         assert_eq!(ok, 1);
         assert!(errs.is_empty());
         assert!(!src.exists() && dst.exists());
@@ -551,7 +572,10 @@ mod tests {
         assert_eq!(item.in_trash.as_deref(), Some(dst.as_path()));
         assert_eq!(item.bytes, 11);
 
-        TrashExecutor.restore_moved(&dst, &src).await.unwrap();
+        TrashExecutor::default()
+            .restore_moved(&dst, &src)
+            .await
+            .unwrap();
         assert!(src.exists() && !dst.exists());
         let _ = fs::remove_dir_all(&base);
     }

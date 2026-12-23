@@ -8,6 +8,7 @@ pub mod file_index;
 pub mod history;
 pub mod repo;
 pub mod rules;
+pub mod saved_scan;
 pub mod scan_report;
 pub mod system;
 pub mod updater;

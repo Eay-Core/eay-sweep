@@ -11,8 +11,8 @@ path = "src/main.rs"
 sweep-domain = { path = "../sweep-domain" }
 sweep-application = { path = "../sweep-application" }
 sweep-infrastructure = { path = "../sweep-infrastructure" }
-eayui-core = "0.21.0"
-eayui-components = "0.21.0"
+eayui-core = "0.22.0"
+eayui-components = "0.22.0"
 tokio.workspace = true
 chrono.workspace = true
 uuid.workspace = true

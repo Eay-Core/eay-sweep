@@ -41,11 +41,9 @@ impl Worker {
                 s.update_dismissed = false;
             }
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let res = check_latest_release(APP_VERSION);
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             match res {
                 Ok(Some(info)) => {
                     let ver = info.version.clone();
@@ -97,14 +95,13 @@ impl Worker {
             s.update_dismissed = false;
             s.update_status = UpdateStatus::Downloading(info.clone());
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let dest = updates_dir();
             match download_and_verify(&info, &dest, APP_VERSION) {
                 Ok(path) => {
                     let ver = info.version.clone();
-                    lock(&shared).update_status = UpdateStatus::ReadyToInstall { info, path };
+                    lock(&worker.shared).update_status =
+                        UpdateStatus::ReadyToInstall { info, path };
                     worker.notify(
                         "Update downloaded",
                         format!("eay-sweep v{ver} verified. Click Install & Restart."),
@@ -112,7 +109,7 @@ impl Worker {
                     );
                 }
                 Err(e) => {
-                    lock(&shared).update_status = UpdateStatus::Error(e.clone());
+                    lock(&worker.shared).update_status = UpdateStatus::Error(e.clone());
                     worker.notify("Download failed", e, false);
                 }
             }
@@ -122,16 +119,14 @@ impl Worker {
     /// Launches the downloaded installer and exits cleanly if the updater takes over.
     pub fn apply_update(&self, info: ReleaseInfo, path: PathBuf) {
         lock(&self.shared).update_status = UpdateStatus::Installing(info.version.clone());
-        let worker = self.clone();
-        let shared = self.shared.clone();
-        std::thread::spawn(move || match install_update(&path) {
+        self.spawn(move |worker| match install_update(&path) {
             Ok(true) => {
                 // Give the UI a moment to show "Installing..." then exit so the OS installer swaps files.
                 std::thread::sleep(std::time::Duration::from_millis(350));
                 std::process::exit(0);
             }
             Ok(false) => {
-                lock(&shared).update_status = UpdateStatus::ReadyToInstall { info, path };
+                lock(&worker.shared).update_status = UpdateStatus::ReadyToInstall { info, path };
                 worker.notify(
                     "Update extracted",
                     "Opened update folder. Replace the app binary to finish updating.".into(),
@@ -139,7 +134,7 @@ impl Worker {
                 );
             }
             Err(e) => {
-                lock(&shared).update_status = UpdateStatus::Error(e.clone());
+                lock(&worker.shared).update_status = UpdateStatus::Error(e.clone());
                 worker.notify("Install failed", e, false);
             }
         });

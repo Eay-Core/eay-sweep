@@ -29,6 +29,12 @@ pub(super) struct FilesJob {
     scanner: JwalkScanner,
 }
 
+impl FilesJob {
+    pub(super) fn cancel(&self) {
+        self.scanner.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(super) enum FilesOutcome {
     Ready(Arc<Vec<ScannedFile>>),
     Failed(String),
@@ -54,7 +60,7 @@ impl Worker {
 
     /// Starts listing the big files under `root` unless that is running already.
     pub fn list_files(&self, root: PathBuf) {
-        let scanner = JwalkScanner::default();
+        let scanner = JwalkScanner::new(self.exclusions());
         {
             let mut s = lock(&self.shared);
             if s.files_jobs.contains_key(&root) {
@@ -66,8 +72,7 @@ impl Worker {
             };
             s.files_jobs.insert(root.clone(), job);
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let outcome = match scanner.list_files(&root, MIN_SIZE) {
                 Ok(mut files) => {
                     files.sort_by_key(|f| std::cmp::Reverse(f.size));
@@ -76,7 +81,7 @@ impl Worker {
                 Err(_) if scanner.cancel.load(Ordering::Relaxed) => FilesOutcome::Cancelled,
                 Err(e) => FilesOutcome::Failed(e.to_string()),
             };
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.files_jobs.remove(&root);
             s.files_results.insert(root, outcome);
         });
@@ -84,7 +89,7 @@ impl Worker {
 
     pub fn cancel_files(&self, root: &Path) {
         if let Some(job) = lock(&self.shared).files_jobs.get(root) {
-            job.scanner.cancel.store(true, Ordering::Relaxed);
+            job.cancel();
         }
     }
 }

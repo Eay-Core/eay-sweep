@@ -1,20 +1,28 @@
 mod backup;
+mod dialogs;
 mod dupes;
+mod exclude;
 mod extras;
 mod files;
+#[cfg(test)]
+mod flow_tests;
 mod history;
 mod index;
+mod saved;
 mod updater;
+mod wake;
 
 pub use backup::BackupJobState;
+pub use dialogs::FolderPurpose;
 pub use dupes::DupState;
 pub use extras::{AppsState, ClutterState, DeepState, PlanState, ReposState, SystemState};
 pub use files::FilesState;
 pub use index::IndexState;
-use std::collections::HashMap;
+pub use saved::Growth;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Instant, SystemTime};
 use sweep_application::ports::{AppError, HistoryRepoPort};
 use sweep_application::use_cases::analyze_disk::AnalyzeDiskUseCase;
@@ -22,6 +30,9 @@ use sweep_application::use_cases::clean_junk::{CleanJunkUseCase, TrashItem};
 use sweep_domain::entities::history::CleanupRecord;
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
+use sweep_domain::value_objects::exclusions::Exclusions;
+use sweep_infrastructure::hasher::CachedHasher;
+use sweep_infrastructure::scan_store::ScanStore;
 use sweep_infrastructure::scanner::JwalkScanner;
 use sweep_infrastructure::trash_executor::{TrashExecutor, empty_trash};
 pub use updater::APP_VERSION;
@@ -29,7 +40,6 @@ pub use updater::APP_VERSION;
 /// Result message of a clean, shown as a toast. `ok` is false when some items failed.
 #[derive(Clone)]
 pub struct Notice {
-    pub id: u64,
     pub title: &'static str,
     pub text: String,
     pub ok: bool,
@@ -153,11 +163,14 @@ struct Shared {
     dup_results: HashMap<PathBuf, dupes::DupOutcome>,
     files_jobs: HashMap<PathBuf, files::FilesJob>,
     files_results: HashMap<PathBuf, files::FilesOutcome>,
-    index_jobs: HashMap<PathBuf, index::IndexJob>,
-    index_results: HashMap<PathBuf, index::IndexOutcome>,
-    index_cache_path: Option<PathBuf>,
-    /// Duplicate-search hash cache, shared by every search.
-    hasher: Option<Arc<sweep_infrastructure::hasher::CachedHasher>>,
+    index: index::IndexShared,
+    /// Folders never scanned or cleaned. Replaced as a whole, so jobs can tell it changed.
+    exclusions: Arc<Exclusions>,
+    exclusions_file: exclude::ExclusionsFile,
+    scan_store: Option<Arc<ScanStore>>,
+    growth: HashMap<PathBuf, Arc<Growth>>,
+    dialogs: dialogs::DialogShared,
+    hash_cache_path: Option<PathBuf>,
     update_status: sweep_domain::entities::updater::UpdateStatus,
     update_dismissed: bool,
     notify_on_scan: bool,
@@ -170,7 +183,8 @@ struct Shared {
     rclone_remotes: Vec<String>,
     /// Executed cleanups, oldest first (mirrors the history file).
     records: Vec<CleanupRecord>,
-    notice: Option<Notice>,
+    /// Not shown yet, oldest first.
+    notices: Vec<Notice>,
     extras: extras::ExtrasShared,
 }
 
@@ -181,6 +195,22 @@ pub struct Worker {
     shared: Arc<Mutex<Shared>>,
     /// Where cleanups are recorded for Undo; `None` keeps history in memory only.
     history: Option<Arc<dyn HistoryRepoPort>>,
+    wake: Arc<wake::Wake>,
+    /// Duplicate-search hash cache: alive only while a search uses it.
+    hasher: Arc<Mutex<Weak<CachedHasher>>>,
+    /// Held while the index file is written or removed.
+    index_file: Arc<Mutex<()>>,
+}
+
+/// Where a scan may take its report from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    /// Always read the disk.
+    Fresh,
+    /// Show the saved report first and read the disk only when it is old or missing.
+    PreferSaved,
+    /// Like `PreferSaved`, but do nothing when there is no saved report.
+    SavedOnly,
 }
 
 impl Worker {
@@ -265,19 +295,14 @@ impl Worker {
         )
     }
 
-    pub fn notice(&self) -> Option<Notice> {
-        lock(&self.shared).notice.clone()
+    /// Messages that came in since the last call, oldest first.
+    pub fn take_notices(&self) -> Vec<Notice> {
+        std::mem::take(&mut lock(&self.shared).notices)
     }
 
     pub fn notify(&self, title: &'static str, text: String, ok: bool) {
-        let mut s = lock(&self.shared);
-        let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-        s.notice = Some(Notice {
-            id,
-            title,
-            text,
-            ok,
-        });
+        lock(&self.shared).notices.push(Notice { title, text, ok });
+        self.wake.now();
     }
 
     pub fn set_notification_prefs(&self, on_scan: bool, on_clean: bool) {
@@ -288,7 +313,21 @@ impl Worker {
 
     /// Starts a background scan of `root` unless one is already running for it.
     pub fn scan(&self, root: PathBuf) {
-        let scanner = JwalkScanner::default();
+        self.start_scan(root, ScanMode::Fresh);
+    }
+
+    /// Shows the saved report of `root` at once, then scans if it is missing or old.
+    pub fn open(&self, root: PathBuf) {
+        self.start_scan(root, ScanMode::PreferSaved);
+    }
+
+    /// Like [`Self::open`], but a folder that was never scanned stays unscanned.
+    pub fn show_saved(&self, root: PathBuf) {
+        self.start_scan(root, ScanMode::SavedOnly);
+    }
+
+    fn start_scan(&self, root: PathBuf, mode: ScanMode) {
+        let scanner = JwalkScanner::new(self.exclusions());
         {
             let mut s = lock(&self.shared);
             if s.jobs.contains_key(&root) {
@@ -306,13 +345,42 @@ impl Worker {
             };
             s.jobs.insert(root.clone(), job);
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
+            if mode != ScanMode::Fresh {
+                let saved = worker.show_saved_report(&root);
+                let done = match saved {
+                    Some(fresh) => fresh,
+                    None => mode == ScanMode::SavedOnly,
+                };
+                if done {
+                    lock(&worker.shared).jobs.remove(&root);
+                    return;
+                }
+                worker.wake.now();
+            }
             let outcome = run(analyze(&root, &scanner)).unwrap_or_else(|e| Err(e.to_string()));
-            let mut s = lock(&shared);
+            let current = Arc::ptr_eq(&worker.exclusions(), &scanner.exclusions);
+            let outcome = outcome.map(|report| {
+                if current {
+                    worker.save_report(report)
+                } else {
+                    (Arc::new(report), None)
+                }
+            });
+            let mut s = lock(&worker.shared);
             let job = s.jobs.remove(&root);
+            if !Arc::ptr_eq(&s.exclusions, &scanner.exclusions) {
+                // The exclusion list changed meanwhile: this result no longer applies.
+                drop(s);
+                worker.scan(root);
+                return;
+            }
             let outcome = match outcome {
-                Ok(report) => {
+                Ok((report, growth)) => {
+                    match growth {
+                        Some(g) => s.growth.insert(root.clone(), g),
+                        None => s.growth.remove(&root),
+                    };
                     if let Some(Job::Scanning {
                         started,
                         peak_rate,
@@ -334,13 +402,11 @@ impl Worker {
                         s.runs.insert(root.clone(), Arc::new(run));
                     }
                     if s.notify_on_scan {
-                        let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
                         let label = root.file_name().map_or_else(
                             || root.display().to_string(),
                             |n| n.to_string_lossy().into_owned(),
                         );
-                        s.notice = Some(Notice {
-                            id,
+                        s.notices.push(Notice {
                             title: "Scan complete",
                             text: format!(
                                 "{label} · {} ({} files)",
@@ -350,7 +416,7 @@ impl Worker {
                             ok: true,
                         });
                     }
-                    Outcome::Ready(Arc::new(report), SystemTime::now())
+                    Outcome::Ready(report, SystemTime::now())
                 }
                 // A cancelled rescan keeps the previous report.
                 Err(_) if scanner.cancel.load(Ordering::Relaxed) => match s.results.remove(&root) {
@@ -372,7 +438,7 @@ impl Worker {
     }
 
     pub fn index_running(&self) -> usize {
-        lock(&self.shared).index_jobs.len()
+        lock(&self.shared).index.jobs.len()
     }
 
     /// Cancels every running scan and file index job.
@@ -383,7 +449,7 @@ impl Worker {
                 scanner.cancel.store(true, Ordering::Relaxed);
             }
         }
-        for job in s.index_jobs.values() {
+        for job in s.index.jobs.values() {
             job.cancel.store(true, Ordering::Relaxed);
         }
     }
@@ -406,35 +472,31 @@ impl Worker {
                 },
             );
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let result = run(async {
-                CleanJunkUseCase::new(Arc::new(TrashExecutor))
+                CleanJunkUseCase::new(Arc::new(worker.trash_executor()))
                     .execute(&items)
                     .await
                     .map_err(|e| e.to_string())
             });
-            let mut s = lock(&shared);
-            s.jobs.remove(&root);
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
             let result = result.and_then(|r| r);
             if let Ok(out) = &result
                 && !out.trashed.is_empty()
             {
-                let trashed = out.trashed.iter().map(|t| t.original.clone()).collect();
-                dupes::prune(&mut s, &trashed);
-                files::prune(&mut s, &trashed);
-                index::prune(&mut s, &trashed);
                 let record = CleanupRecord::new(root.clone(), noun, out.trashed.clone());
-                s.records.push(record);
+                lock(&worker.shared).records.push(record);
+                worker.save_history();
+                let trashed = out.trashed.iter().map(|t| t.original.clone()).collect();
+                worker.files_removed(&trashed);
             }
+            let mut s = lock(&worker.shared);
+            s.jobs.remove(&root);
             let show_clean_notice = match &result {
                 Ok(out) => s.notify_on_clean || !out.failed.is_empty(),
                 Err(_) => true,
             };
             if show_clean_notice {
-                s.notice = Some(match result {
+                s.notices.push(match result {
                     Ok(out) => {
                         let n = out.trashed.len();
                         let mut text = format!(
@@ -451,7 +513,6 @@ impl Worker {
                         }
                         text += " Empty the Trash to free the space on disk.";
                         Notice {
-                            id,
                             title: if out.failed.is_empty() {
                                 "Moved to Trash"
                             } else {
@@ -462,7 +523,6 @@ impl Worker {
                         }
                     }
                     Err(e) => Notice {
-                        id,
                         title: "Nothing was moved",
                         text: e,
                         ok: false,
@@ -470,9 +530,27 @@ impl Worker {
                 });
             }
             drop(s);
-            worker.save_history();
             worker.scan(root);
         });
+    }
+
+    /// After files left `paths`: drops them from every listing and the file index, and marks
+    /// the saved scans around them as outdated.
+    fn files_removed(&self, paths: &HashSet<PathBuf>) {
+        {
+            let mut s = lock(&self.shared);
+            dupes::prune(&mut s, paths);
+            files::prune(&mut s, paths);
+        }
+        self.prune_index(paths);
+        self.mark_saved_outdated(paths);
+    }
+
+    /// Moves to the Trash, refusing anything on the exclusion list as it is now.
+    fn trash_executor(&self) -> TrashExecutor {
+        TrashExecutor {
+            exclusions: (*self.exclusions()).clone(),
+        }
     }
 }
 
@@ -495,22 +573,17 @@ impl Worker {
                 },
             );
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let result = empty_trash();
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.jobs.remove(&trash);
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-            s.notice = Some(match result {
+            s.notices.push(match result {
                 Ok(()) => Notice {
-                    id,
                     title: "Trash emptied",
                     text: "The space is free on disk now.".into(),
                     ok: true,
                 },
                 Err(e) => Notice {
-                    id,
                     title: "Could not empty the Trash",
                     text: e.to_string(),
                     ok: false,

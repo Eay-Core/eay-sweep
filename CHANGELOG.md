@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **What changed:** the Overview shows which folders grew or shrank since an earlier scan. Click one to open it.
+- **Saved scans:** the last report of a folder is shown right away when you open it, and refreshed when it is over a day old or files were cleaned since.
+- **Excluded folders** (Preferences, or **Exclude folder** in the Explorer): never scanned, listed or cleaned. The MCP server follows the same list.
+- **Export CSV** on the Largest files and Duplicates pages.
+- **Largest files table:** sort by name, size or date, select all, and Shift-click a box to pick a range.
+
+### Changed
+
+- **Much less memory:** the file index takes about 40 bytes per file instead of hundreds, is loaded only when a page needs it, and is freed a minute after. It now lists up to 2,000,000 items instead of 200,000. The first start removes the index file of older versions and lists files again when needed.
+- **No CPU use while idle:** the window is only redrawn when something changes.
+- File search is spread over the processor cores.
+- Upgraded `eayui` from `0.21.0` to `0.22.0`. Notifications queue up instead of replacing each other, and long names end in `…`.
+
+### Fixed
+
+- `Cmd/Ctrl+K` opens the search, and you can type at once.
+- Choosing a folder no longer freezes the window.
+- The Overview header used other units than the rest of the page, so one folder could read 125 MB and 131 MB.
+- A deep folder path no longer spills out of the top bar, and short lists no longer cut off their last row.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

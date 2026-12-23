@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use sweep_domain::entities::dev_deep::{DeepCategory, DeepCleanItem, DeepDevReport, DockerDiskRow};
+use sweep_domain::value_objects::exclusions::Exclusions;
 
 struct Candidate {
     category: DeepCategory,
@@ -14,7 +15,7 @@ struct Candidate {
 }
 
 /// Scans well-known AI model weights, Xcode/Simulator caches, global dev caches, and Docker usage.
-pub fn scan_deep_dev() -> DeepDevReport {
+pub fn scan_deep_dev(exclusions: &Exclusions) -> DeepDevReport {
     let mut candidates = Vec::new();
 
     if let Some(home) = home_dir() {
@@ -145,6 +146,7 @@ pub fn scan_deep_dev() -> DeepDevReport {
         );
     }
 
+    candidates.retain(|c| !exclusions.blocks(&c.path));
     let mut items: Vec<DeepCleanItem> = candidates
         .into_par_iter()
         .filter_map(|c| {

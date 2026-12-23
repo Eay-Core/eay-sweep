@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use sweep_domain::entities::repo::{GitRepoEntry, RepoArtifact};
 use sweep_domain::services::junk::{Markers, classify_dir};
+use sweep_domain::value_objects::exclusions::Exclusions;
 
 const MAX_SCAN_DEPTH: usize = 5;
 
 /// Finds Git repositories under `root` and measures regenerable build artifacts inside each.
 /// Never modifies or enters `.git/` internals.
-pub fn scan_git_repos(root: &Path) -> Vec<GitRepoEntry> {
+pub fn scan_git_repos(root: &Path, exclusions: &Exclusions) -> Vec<GitRepoEntry> {
     let mut repo_paths = Vec::new();
-    collect_repos(root, 0, &mut repo_paths);
+    collect_repos(root, 0, exclusions, &mut repo_paths);
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -22,7 +23,7 @@ pub fn scan_git_repos(root: &Path) -> Vec<GitRepoEntry> {
 
     let mut entries: Vec<GitRepoEntry> = repo_paths
         .into_par_iter()
-        .filter_map(|path| inspect_repo(&path, now))
+        .filter_map(|path| inspect_repo(&path, now, exclusions))
         .collect();
 
     entries.sort_by(|a, b| {
@@ -33,8 +34,8 @@ pub fn scan_git_repos(root: &Path) -> Vec<GitRepoEntry> {
     entries
 }
 
-fn collect_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > MAX_SCAN_DEPTH {
+fn collect_repos(dir: &Path, depth: usize, exclusions: &Exclusions, out: &mut Vec<PathBuf>) {
+    if depth > MAX_SCAN_DEPTH || exclusions.contains(dir) {
         return;
     }
     let git_entry = dir.join(".git");
@@ -61,11 +62,11 @@ fn collect_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         ) {
             continue;
         }
-        collect_repos(&entry.path(), depth + 1, out);
+        collect_repos(&entry.path(), depth + 1, exclusions, out);
     }
 }
 
-fn inspect_repo(repo_path: &Path, now_unix: i64) -> Option<GitRepoEntry> {
+fn inspect_repo(repo_path: &Path, now_unix: i64, exclusions: &Exclusions) -> Option<GitRepoEntry> {
     let name = repo_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -77,6 +78,7 @@ fn inspect_repo(repo_path: &Path, now_unix: i64) -> Option<GitRepoEntry> {
 
     let mut artifacts = Vec::new();
     collect_artifacts(repo_path, 0, &mut artifacts);
+    artifacts.retain(|a: &RepoArtifact| !exclusions.blocks(&a.path));
     artifacts.sort_by_key(|b| std::cmp::Reverse(b.bytes));
 
     Some(GitRepoEntry {
@@ -196,7 +198,7 @@ mod tests {
         fs::write(repo.join("target/debug/bin"), vec![1u8; 4096]).unwrap();
         fs::write(repo.join("src/main.rs"), "fn main() {}").unwrap();
 
-        let repos = scan_git_repos(&base);
+        let repos = scan_git_repos(&base, &Exclusions::default());
         let _ = fs::remove_dir_all(&base);
 
         assert_eq!(repos.len(), 1);

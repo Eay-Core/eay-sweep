@@ -13,7 +13,6 @@ use sweep_domain::services::junk::JunkKind;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
 const ROW_H: f32 = 46.0;
-const ROW_GAP: f32 = 4.0;
 const LIST_MAX_H: f32 = 300.0;
 const SCROLL_GROUP_BASE: u64 = 10;
 
@@ -145,7 +144,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
         .content(content)
         .actions(ItemActions::new([toggle]).build(arena));
     if expanded {
-        let list_h = (g.items.len() as f32 * (ROW_H + ROW_GAP)).min(LIST_MAX_H);
+        let list_h = kit::list_height(g.items.len(), ROW_H).min(LIST_MAX_H);
         // Only visible rows are built: one group can hold thousands of folders.
         let list = ui!(arena, t =>
             VirtualList(g.items.len(), ROW_H, list_h, SCROLL_GROUP_BASE + g.k as u64, |a: &mut UiArena, t: &EayTheme, i: usize| {
@@ -194,7 +193,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
                         ])
                     )
                 )
-            }, row_gap: ROW_GAP)
+            })
         );
         let drawer = ui!(arena, t =>
             Column(w_full, gap: t.space.xs, children: [

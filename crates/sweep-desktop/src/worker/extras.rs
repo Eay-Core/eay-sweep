@@ -20,6 +20,7 @@ use sweep_infrastructure::action_plan::{
 use sweep_infrastructure::apps::scan_installed_apps;
 use sweep_infrastructure::clutter::scan_clutter;
 use sweep_infrastructure::dev_deep::{prune_docker_build_cache, scan_deep_dev};
+use sweep_infrastructure::exclusions::ensure_scannable;
 use sweep_infrastructure::git_repos::scan_git_repos;
 use sweep_infrastructure::rules_repo::{JsonRulesRepo, evaluate_rules};
 use sweep_infrastructure::system::{list_listening_ports, snapshot_system, terminate_process};
@@ -103,6 +104,16 @@ pub(super) struct ExtrasShared {
     clutter: Option<Arc<Vec<ClutterItem>>>,
 }
 
+impl ExtrasShared {
+    /// Drops listings made with an older exclusion list.
+    pub(super) fn clear_listings(&mut self) {
+        self.repos = None;
+        self.deep = None;
+        self.clutter = None;
+        self.plan = None;
+    }
+}
+
 impl Worker {
     pub fn repos_state(&self) -> ReposState {
         let s = lock(&self.shared);
@@ -123,10 +134,9 @@ impl Worker {
             }
             s.extras.repos_job = Some(Instant::now());
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let repos = scan_git_repos(&root);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let repos = scan_git_repos(&root, &worker.exclusions());
+            let mut s = lock(&worker.shared);
             s.extras.repos_job = None;
             s.extras.repos = Some(Arc::new(repos));
         });
@@ -151,10 +161,9 @@ impl Worker {
             }
             s.extras.apps_job = Some(Instant::now());
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let apps = scan_installed_apps();
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.extras.apps_job = None;
             s.extras.apps = Some(Arc::new(apps));
         });
@@ -193,10 +202,9 @@ impl Worker {
             s.extras.plan_err = None;
             s.extras.plan_job = Some((Instant::now(), "Smart local tidy", false));
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let res = draft_local_organize_plan(&folder);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let res = worker.draft(&folder, || draft_local_organize_plan(&folder));
+            let mut s = lock(&worker.shared);
             s.extras.plan_job = None;
             match res {
                 Ok(plan) => s.extras.plan = Some(Arc::new(plan)),
@@ -214,18 +222,37 @@ impl Worker {
             s.extras.plan_err = None;
             s.extras.plan_job = Some((Instant::now(), "Asking eay-core", false));
         }
-        let shared = self.shared.clone();
         let endpoint =
             std::env::var("EAY_CORE_URL").unwrap_or_else(|_| DEFAULT_EAY_CORE_URL.to_string());
-        std::thread::spawn(move || {
-            let res = draft_eay_core_plan(&endpoint, &folder, &prompt);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let res = worker.draft(&folder, || draft_eay_core_plan(&endpoint, &folder, &prompt));
+            let mut s = lock(&worker.shared);
             s.extras.plan_job = None;
             match res {
                 Ok(plan) => s.extras.plan = Some(Arc::new(plan)),
                 Err(e) => s.extras.plan_err = Some(e),
             }
         });
+    }
+
+    /// Runs `make` unless `folder` is excluded, and leaves out steps that would touch an
+    /// excluded folder.
+    fn draft(
+        &self,
+        folder: &Path,
+        make: impl FnOnce() -> Result<ActionPlan, String>,
+    ) -> Result<ActionPlan, String> {
+        let exclusions = self.exclusions();
+        ensure_scannable(&exclusions, folder).map_err(|e| e.to_string())?;
+        let mut plan = make()?;
+        plan.steps.retain(|s| {
+            !exclusions.blocks(&s.source_path)
+                && !s
+                    .destination_path
+                    .as_deref()
+                    .is_some_and(|d| exclusions.contains(d))
+        });
+        Ok(plan)
     }
 
     pub fn apply_plan(&self, root: PathBuf, steps: Vec<ActionStep>) {
@@ -239,14 +266,16 @@ impl Worker {
             }
             s.extras.plan_job = Some((Instant::now(), "Applying plan", true));
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
-            let res = run(execute_plan_steps(&root, &steps)).and_then(|r| r);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let exclusions = worker.exclusions();
+            let res = run(execute_plan_steps(&root, &steps, &exclusions)).and_then(|r| r);
+            if let Ok((_, _, Some(record))) = &res {
+                let moved = record.items.iter().map(|i| i.original.clone()).collect();
+                worker.files_removed(&moved);
+            }
+            let mut s = lock(&worker.shared);
             s.extras.plan_job = None;
             s.extras.plan = None;
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
             match res {
                 Ok((ok_count, errors, record)) => {
                     if let Some(rec) = record {
@@ -256,8 +285,7 @@ impl Worker {
                     if let Some(first_err) = errors.first() {
                         text += &format!(" {} failed (e.g. {first_err}).", errors.len());
                     }
-                    s.notice = Some(Notice {
-                        id,
+                    s.notices.push(Notice {
                         title: if errors.is_empty() {
                             "Plan applied"
                         } else {
@@ -269,8 +297,7 @@ impl Worker {
                 }
                 Err(e) => {
                     s.extras.plan_err = Some(e.clone());
-                    s.notice = Some(Notice {
-                        id,
+                    s.notices.push(Notice {
                         title: "Plan failed",
                         text: e,
                         ok: false,
@@ -318,10 +345,9 @@ impl Worker {
             s.extras.plan_job = Some((Instant::now(), "Evaluating rules", false));
         }
         let rules = self.rules();
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let res = evaluate_rules(&rules);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let res = evaluate_rules(&rules, &worker.exclusions());
+            let mut s = lock(&worker.shared);
             s.extras.plan_job = None;
             match res {
                 Ok(plan) => s.extras.plan = Some(Arc::new(plan)),
@@ -360,9 +386,8 @@ impl Worker {
 
     pub fn count_rule_matches(&self) {
         let rules = self.rules();
-        let worker = self.clone();
-        std::thread::spawn(move || {
-            if let Ok(plan) = evaluate_rules(&rules) {
+        self.spawn(move |worker| {
+            if let Ok(plan) = evaluate_rules(&rules, &worker.exclusions()) {
                 let n = plan.steps.len();
                 let before = lock(&worker.shared).extras.auto_rule_matches.replace(n);
                 if n > before.unwrap_or(0) {
@@ -385,12 +410,11 @@ impl Worker {
             }
             s.extras.ai_health_busy = true;
         }
-        let shared = self.shared.clone();
         let endpoint =
             std::env::var("EAY_CORE_URL").unwrap_or_else(|_| DEFAULT_EAY_CORE_URL.to_string());
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let res = check_eay_core_health(&endpoint);
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.extras.ai_health_busy = false;
             s.extras.ai_health = Some(res);
         });
@@ -418,11 +442,10 @@ impl Worker {
             }
             s.extras.system_job = Some(Instant::now());
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let snapshot = snapshot_system();
             let ports = list_listening_ports();
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.extras.system_job = None;
             s.extras.system_snapshot = Some(Arc::new(snapshot));
             s.extras.system_ports = Some(Arc::new(ports));
@@ -430,21 +453,16 @@ impl Worker {
     }
 
     pub fn kill_process(&self, pid: u32) {
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let res = terminate_process(pid);
-            let mut s = lock(&shared);
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-            s.notice = Some(match res {
+            let mut s = lock(&worker.shared);
+            s.notices.push(match res {
                 Ok(()) => Notice {
-                    id,
                     title: "Quit signal sent",
                     text: format!("Sent SIGTERM to process {pid}."),
                     ok: true,
                 },
                 Err(e) => Notice {
-                    id,
                     title: "Could not quit process",
                     text: e,
                     ok: false,
@@ -475,10 +493,9 @@ impl Worker {
             }
             s.extras.deep_job = Some((Instant::now(), "Scanning deep dev & AI caches"));
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let report = scan_deep_dev();
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let report = scan_deep_dev(&worker.exclusions());
+            let mut s = lock(&worker.shared);
             s.extras.deep_job = None;
             s.extras.deep = Some(Arc::new(report));
         });
@@ -492,22 +509,17 @@ impl Worker {
             }
             s.extras.deep_job = Some((Instant::now(), "Pruning Docker build cache"));
         }
-        let shared = self.shared.clone();
-        let worker = self.clone();
-        std::thread::spawn(move || {
+        self.spawn(move |worker| {
             let res = prune_docker_build_cache();
-            let mut s = lock(&shared);
+            let mut s = lock(&worker.shared);
             s.extras.deep_job = None;
-            let id = s.notice.as_ref().map_or(1, |n| n.id + 1);
-            s.notice = Some(match res {
+            s.notices.push(match res {
                 Ok(msg) => Notice {
-                    id,
                     title: "Docker cache pruned",
                     text: msg,
                     ok: true,
                 },
                 Err(e) => Notice {
-                    id,
                     title: "Docker prune failed",
                     text: e,
                     ok: false,
@@ -537,10 +549,9 @@ impl Worker {
             }
             s.extras.clutter_job = Some(Instant::now());
         }
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            let items = scan_clutter(&root);
-            let mut s = lock(&shared);
+        self.spawn(move |worker| {
+            let items = scan_clutter(&root, &worker.exclusions());
+            let mut s = lock(&worker.shared);
             s.extras.clutter_job = None;
             s.extras.clutter = Some(Arc::new(items));
         });

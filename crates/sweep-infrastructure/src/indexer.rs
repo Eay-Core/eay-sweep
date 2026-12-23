@@ -1,18 +1,21 @@
 //! Fast cancellable directory indexer producing a [`FileIndex`] with bottom-up folder sizes.
 
+use crate::exclusions::ensure_scannable;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 use sweep_application::ports::AppError;
-use sweep_domain::entities::file_index::{FileIndex, IndexEntry};
+use sweep_domain::entities::file_index::{FileIndex, IndexBuilder};
+use sweep_domain::value_objects::exclusions::Exclusions;
 
-/// Safety cap so indexing an entire home/system drive stays snappy in memory.
-pub const MAX_INDEX_ENTRIES: usize = 200_000;
+/// Entries listed at most. Beyond it folder sizes stay complete, but items are not searchable.
+pub const MAX_INDEX_ENTRIES: usize = 2_000_000;
 
-/// Recursively builds an in-memory [`FileIndex`] under `root` with accurate folder sizes.
+/// Recursively builds a [`FileIndex`] under `root`, skipping excluded folders.
 pub fn build_index(
     root: &Path,
+    exclusions: &Exclusions,
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<FileIndex, AppError> {
@@ -22,43 +25,29 @@ pub fn build_index(
             root.display()
         )));
     }
+    ensure_scannable(exclusions, root)?;
     progress.store(0, Ordering::Relaxed);
-    let mut entries = Vec::with_capacity(1024);
-    let mut truncated = false;
-    let (root_size, _) = walk(root, progress, cancel, &mut entries, &mut truncated);
+    let mut out = IndexBuilder::new(root.to_path_buf(), MAX_INDEX_ENTRIES);
+    walk(root, exclusions, progress, cancel, &mut out);
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::Io("indexing cancelled".into()));
     }
-    Ok(FileIndex::new(
-        root.to_path_buf(),
-        root_size,
-        entries,
-        truncated,
-    ))
+    Ok(out.finish())
 }
 
 fn walk(
     dir: &Path,
+    exclusions: &Exclusions,
     progress: &AtomicU64,
     cancel: &AtomicBool,
-    out: &mut Vec<IndexEntry>,
-    truncated: &mut bool,
-) -> (u64, u32) {
-    if cancel.load(Ordering::Relaxed) || *truncated {
-        return (0, 0);
-    }
+    out: &mut IndexBuilder,
+) {
     let Ok(read) = fs::read_dir(dir) else {
-        return (0, 0);
+        return;
     };
-    let mut total = 0u64;
-    let mut count = 0u32;
     for entry in read.flatten() {
         if cancel.load(Ordering::Relaxed) {
-            return (total, count);
-        }
-        if out.len() >= MAX_INDEX_ENTRIES {
-            *truncated = true;
-            return (total, count);
+            return;
         }
         let Ok(kind) = entry.file_type() else {
             continue;
@@ -66,49 +55,30 @@ fn walk(
         if kind.is_symlink() {
             continue;
         }
-        count = count.saturating_add(1);
-        progress.fetch_add(1, Ordering::Relaxed);
-        let path = entry.path();
+        let modified = |meta: &fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64)
+        };
+        let name = entry.file_name();
         if kind.is_dir() {
+            let path = entry.path();
             // Never crawl virtual/system mount trees that stall or loop.
-            if matches!(
-                path.to_str(),
-                Some("/dev" | "/proc" | "/sys" | "/System/Volumes" | "/Volumes")
-            ) {
+            if crate::scanner::is_virtual_mount(&path) || exclusions.contains(&path) {
                 continue;
             }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
-            let (dir_size, direct_children) = walk(&path, progress, cancel, out, truncated);
-            if out.len() < MAX_INDEX_ENTRIES {
-                out.push(IndexEntry::new(
-                    path,
-                    dir_size,
-                    modified,
-                    true,
-                    direct_children,
-                ));
-            }
-            total = total.saturating_add(dir_size);
-        } else if kind.is_file() {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let size = disk_size(&meta);
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
-            total = total.saturating_add(size);
-            out.push(IndexEntry::new(path, size, modified, false, 0));
+            progress.fetch_add(1, Ordering::Relaxed);
+            out.begin_dir(name.to_str(), entry.metadata().map_or(0, |m| modified(&m)));
+            walk(&path, exclusions, progress, cancel, out);
+            out.end_dir();
+        } else if kind.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            progress.fetch_add(1, Ordering::Relaxed);
+            out.push_file(name.to_str(), disk_size(&meta), modified(&meta));
         }
     }
-    (total, count)
 }
 
 #[cfg(unix)]
@@ -120,4 +90,31 @@ fn disk_size(meta: &fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn disk_size(meta: &fs::Metadata) -> u64 {
     meta.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexes_a_tree_without_excluded_folders() {
+        let root = std::env::temp_dir().join(format!("sweep-indexer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("docs/deep")).unwrap();
+        fs::create_dir_all(root.join("private")).unwrap();
+        fs::write(root.join("docs/deep/a.txt"), vec![1u8; 9000]).unwrap();
+        fs::write(root.join("private/secret.txt"), b"x").unwrap();
+        let list = Exclusions::new([root.join("private")]);
+        let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+        let index = build_index(&root, &list, &progress, &cancel).unwrap();
+        let refused = build_index(&root.join("private"), &list, &progress, &cancel);
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled = build_index(&root, &list, &progress, &cancel);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(index.len(), 3);
+        assert!(index.search("secret", 10).is_empty());
+        let docs = index.entry(&root.join("docs")).unwrap();
+        assert!(docs.size >= 9000 && docs.size == index.total_size());
+        assert!(refused.is_err() && cancelled.is_err());
+    }
 }

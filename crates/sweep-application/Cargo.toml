@@ -9,5 +9,6 @@ serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
+chrono.workspace = true
 uuid.workspace = true
 rayon = "1.12.0"

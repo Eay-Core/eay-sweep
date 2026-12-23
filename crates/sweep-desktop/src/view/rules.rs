@@ -127,7 +127,9 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         (true, Some(n)) => ui!(arena, t =>
             Badge(format!("Dry-run: {}", plural(n as u64, "match")), tone: if n > 0 { BadgeTone::Warning } else { BadgeTone::Success })
         ),
-        (true, None) => Status::new("Auto-check active", StatusKind::Online).build(arena, t),
+        (true, None) => Status::new("Auto-check active", StatusKind::Online)
+            .pulse(false)
+            .build(arena, t),
         (false, _) => ui!(arena, t => Badge("Auto-check off", tone: BadgeTone::Neutral)),
     };
     let auto_toggle = ui!(arena, t =>

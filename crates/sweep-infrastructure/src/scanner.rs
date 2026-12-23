@@ -1,3 +1,4 @@
+use crate::exclusions::ensure_scannable;
 use async_trait::async_trait;
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -9,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use sweep_application::ports::{AppError, FileScannerPort, ScannedFile};
 use sweep_application::use_cases::analyze_disk::DirSummary;
 use sweep_domain::services::junk::{Markers, classify_dir};
+use sweep_domain::value_objects::exclusions::Exclusions;
 
 /// Parallel directory scanner. Symlinks are not followed; unreadable entries are skipped.
 /// Sizes are what files occupy on disk (sparse files count their allocated blocks, hard
@@ -19,13 +21,26 @@ pub struct JwalkScanner {
     pub progress: Arc<AtomicU64>,
     /// Set to abort a running [`FileScannerPort::summarize_directory`]; the caller resets it.
     pub cancel: Arc<AtomicBool>,
+    /// Folders that are never entered.
+    pub exclusions: Arc<Exclusions>,
+}
+
+impl JwalkScanner {
+    pub fn new(exclusions: Arc<Exclusions>) -> Self {
+        Self {
+            exclusions,
+            ..Self::default()
+        }
+    }
 }
 
 #[async_trait]
 impl FileScannerPort for JwalkScanner {
     async fn scan_directory(&self, root: &Path) -> Result<Vec<ScannedFile>, AppError> {
         ensure_dir(root)?;
+        ensure_scannable(&self.exclusions, root)?;
         let root = root.to_path_buf();
+        let exclusions = self.exclusions.clone();
         tokio::task::spawn_blocking(move || {
             let seen = Mutex::new(HashSet::new());
             jwalk::WalkDir::new(&root)
@@ -33,7 +48,7 @@ impl FileScannerPort for JwalkScanner {
                 .follow_links(false)
                 .into_iter()
                 .filter_map(Result::ok)
-                .filter(|e| e.depth > 0)
+                .filter(|e| e.depth > 0 && !exclusions.contains(&e.path()))
                 .filter_map(|e| {
                     let meta = e.metadata().ok()?;
                     Some(ScannedFile {
@@ -59,11 +74,13 @@ impl FileScannerPort for JwalkScanner {
 
     fn summarize_directory(&self, root: &Path, top_files: usize) -> Result<DirSummary, AppError> {
         ensure_dir(root)?;
+        ensure_scannable(&self.exclusions, root)?;
         self.progress.store(0, Ordering::Relaxed);
         let ctx = Ctx {
             top: top_files,
             progress: &self.progress,
             cancel: &self.cancel,
+            exclusions: &self.exclusions,
             seen_links: Mutex::new(HashSet::new()),
         };
         let sum = summarize(root, DirSummary::root(top_files), &ctx);
@@ -75,11 +92,13 @@ impl FileScannerPort for JwalkScanner {
 
     fn list_files(&self, root: &Path, min_size: u64) -> Result<Vec<ScannedFile>, AppError> {
         ensure_dir(root)?;
+        ensure_scannable(&self.exclusions, root)?;
         self.progress.store(0, Ordering::Relaxed);
         let ctx = Ctx {
             top: 0,
             progress: &self.progress,
             cancel: &self.cancel,
+            exclusions: &self.exclusions,
             seen_links: Mutex::new(HashSet::new()),
         };
         let files = list(root, min_size, &ctx);
@@ -91,7 +110,7 @@ impl FileScannerPort for JwalkScanner {
 }
 
 /// Virtual/system mount trees that stall or double-count real data when scanning `/`.
-fn is_virtual_mount(path: &Path) -> bool {
+pub(crate) fn is_virtual_mount(path: &Path) -> bool {
     matches!(
         path.to_str(),
         Some("/dev" | "/proc" | "/sys" | "/System/Volumes" | "/Volumes")
@@ -117,6 +136,7 @@ fn list(dir: &Path, min: u64, ctx: &Ctx) -> Vec<ScannedFile> {
         let path = entry.path();
         if kind.is_dir() {
             let skip = is_virtual_mount(&path)
+                || ctx.exclusions.contains(&path)
                 || entry.file_name() == ".git"
                 || classify_dir(&path, Markers::default(), Markers::default()).is_some();
             if !skip {
@@ -157,6 +177,7 @@ struct Ctx<'a> {
     top: usize,
     progress: &'a AtomicU64,
     cancel: &'a AtomicBool,
+    exclusions: &'a Exclusions,
     /// (device, inode) of multiply-linked files already counted.
     seen_links: Mutex<HashSet<(u64, u64)>>,
 }
@@ -223,7 +244,7 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
         };
         if kind.is_dir() {
             let path = entry.path();
-            if !is_virtual_mount(&path) {
+            if !is_virtual_mount(&path) && !ctx.exclusions.contains(&path) {
                 subdirs.push(path);
             }
             continue;
@@ -284,6 +305,23 @@ mod tests {
         assert!(r.junk[0].bytes > 0 && r.junk[0].bytes < r.total_bytes);
         assert_eq!(scanner.progress.load(Ordering::Relaxed), 7);
         assert_eq!(flat.unwrap().len(), 7);
+    }
+
+    #[test]
+    fn excluded_folders_are_not_entered() {
+        let root = temp_tree("excluded");
+        let skip = root.join("a").join("node_modules");
+        let scanner = JwalkScanner::new(Arc::new(Exclusions::new([skip.clone()])));
+        let r = scanner
+            .summarize_directory(&root, 10)
+            .unwrap()
+            .into_report(root.clone());
+        let listed = scanner.list_files(&root, 0).unwrap();
+        let itself = scanner.summarize_directory(&skip, 10);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((r.file_count, r.dir_count, r.junk.len()), (1, 1, 0));
+        assert_eq!(listed.len(), 1);
+        assert!(itself.is_err());
     }
 
     #[cfg(unix)]
