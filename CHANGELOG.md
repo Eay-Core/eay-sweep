@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - AI plan requests name the app (`x-eay-app`), so eay-core can report usage per app.
 
+### Fixed
+
+- **Install & Restart on macOS** opened the old version again, without an error, when the app was started from the Downloads folder. It now says to move the app to Applications first, and removes the old version only once the new one is in place.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

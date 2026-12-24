@@ -169,19 +169,11 @@ pub fn install_update(artifact: &Path) -> Result<bool, String> {
         if let Some(current_app) = current_macos_app_bundle()
             && new_app.is_dir()
         {
-            let pid = std::process::id();
-            let script = format!(
-                "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
-                 rm -rf \"{dst}\"; \
-                 ditto \"{src}\" \"{dst}\"; \
-                 xattr -dr com.apple.quarantine \"{dst}\" 2>/dev/null || true; \
-                 open -a \"{dst}\"",
-                pid = pid,
-                src = new_app.display(),
-                dst = current_app.display(),
-            );
+            let staged = stage_macos_app(&new_app, &current_app)?;
             Command::new("sh")
-                .args(["-c", &script])
+                .args(["-c", &format!("{SWAP_MACOS_APP} open -a \"$3\""), "sh"])
+                .arg(std::process::id().to_string())
+                .args([&staged, &current_app])
                 .spawn()
                 .map_err(|e| format!("Could not spawn updater helper: {e}"))?;
             return Ok(true);
@@ -231,6 +223,47 @@ pub fn install_update(artifact: &Path) -> Result<bool, String> {
         let _ = Command::new("xdg-open").arg(&extract_dir).spawn();
         Ok(false)
     }
+}
+
+/// Waits for process `$1` to end, then replaces the app `$3` with `$2`. Keeps the old app if that fails.
+#[cfg(target_os = "macos")]
+const SWAP_MACOS_APP: &str = r#"
+while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+rm -rf "$3.old"
+if mv "$3" "$3.old"; then
+  if mv "$2" "$3"; then rm -rf "$3.old"; else mv "$3.old" "$3"; fi
+fi
+"#;
+
+/// Copies the new app next to the current one, so an app that cannot be replaced is noticed
+/// while this process can still say so.
+#[cfg(target_os = "macos")]
+fn stage_macos_app(new_app: &Path, current_app: &Path) -> Result<PathBuf, String> {
+    const MOVE_IT: &str = "eay-sweep cannot be updated where it is now. Quit it, move it to the \
+         Applications folder with Finder, open it from there and update again.";
+    // macOS runs a downloaded app that was never moved from a read-only copy.
+    if current_app
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return Err(MOVE_IT.into());
+    }
+    let staged = current_app.with_extension("app.new");
+    let _ = fs::remove_dir_all(&staged);
+    let out = Command::new("ditto")
+        .args([new_app, &staged])
+        .output()
+        .map_err(|e| format!("Could not copy the new version: {e}"))?;
+    if !out.status.success() {
+        let _ = fs::remove_dir_all(&staged);
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{MOVE_IT} ({})", err.trim()));
+    }
+    let _ = Command::new("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&staged)
+        .output();
+    Ok(staged)
 }
 
 /// Returns the enclosing `.app` bundle path when running from macOS `eay-sweep.app`.
@@ -371,5 +404,45 @@ mod tests {
 
         let none = parse_latest_release_json(json, "0.2.0", "windows", "x86_64").unwrap();
         assert!(none.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replaces_a_macos_app_and_reports_one_it_cannot_replace() {
+        use std::os::unix::fs::PermissionsExt;
+        // `$HOME` in the name: a path must never be read as shell code.
+        let dir = std::env::temp_dir().join(format!("sweep $HOME {}", uuid::Uuid::new_v4()));
+        let (new_app, apps) = (dir.join("new/eay-sweep.app"), dir.join("apps"));
+        let current = apps.join("eay-sweep.app");
+        for (app, version) in [(&new_app, "new"), (&current, "old")] {
+            fs::create_dir_all(app).unwrap();
+            fs::write(app.join("version"), version).unwrap();
+        }
+        let version = || fs::read_to_string(current.join("version")).unwrap();
+        let mode = |m| fs::set_permissions(&apps, fs::Permissions::from_mode(m)).unwrap();
+
+        mode(0o555);
+        let err = stage_macos_app(&new_app, &current).unwrap_err();
+        mode(0o755);
+        assert!(err.contains("Applications folder"), "{err}");
+        let translocated = Path::new("/private/var/AppTranslocation/1/d/eay-sweep.app");
+        assert!(stage_macos_app(&new_app, translocated).is_err());
+        assert_eq!(version(), "old");
+
+        let swap = |staged: &Path| {
+            let mut ended = Command::new("true").spawn().unwrap();
+            ended.wait().unwrap();
+            Command::new("sh")
+                .args(["-c", SWAP_MACOS_APP, "sh", &ended.id().to_string()])
+                .args([staged, &current])
+                .status()
+                .unwrap();
+        };
+        swap(&apps.join("missing"));
+        assert_eq!(version(), "old");
+        swap(&stage_macos_app(&new_app, &current).unwrap());
+        assert_eq!(version(), "new");
+        assert_eq!(fs::read_dir(&apps).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
