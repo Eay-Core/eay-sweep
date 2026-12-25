@@ -9,6 +9,7 @@ mod flow_tests;
 mod history;
 mod index;
 mod saved;
+mod sizes;
 mod updater;
 mod wake;
 
@@ -19,11 +20,12 @@ pub use extras::{AppsState, ClutterState, DeepState, PlanState, ReposState, Syst
 pub use files::FilesState;
 pub use index::IndexState;
 pub use saved::Growth;
+pub use sizes::SHOWN;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use sweep_application::ports::{AppError, HistoryRepoPort};
 use sweep_application::use_cases::analyze_disk::AnalyzeDiskUseCase;
 use sweep_application::use_cases::clean_junk::{CleanJunkUseCase, TrashItem};
@@ -46,22 +48,25 @@ pub struct Notice {
 }
 
 /// Live throughput metrics sampled while a scan is running.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ScanStats {
     pub current_rate: f64,
-    pub avg_rate: f64,
     pub peak_rate: f64,
+    /// The speed so far, as in [`ScanRun::speed`].
+    pub speed: Vec<f32>,
 }
 
 /// How a finished scan went, kept so the Overview can show it after the live view is gone.
 #[derive(Debug, Clone)]
 pub struct ScanRun {
     pub entries: u64,
-    pub elapsed: std::time::Duration,
+    pub elapsed: Duration,
     pub avg_rate: f64,
     pub peak_rate: f64,
     /// Entries/sec sampled about every 0.3 s while the scan was on screen (at most [`SPEED_SAMPLES`]).
     pub speed: Vec<f32>,
+    /// The biggest items, in the places they had while the scan was on screen.
+    pub folders: Vec<PathBuf>,
 }
 
 /// Cap on [`ScanRun::speed`]; older samples are merged pairwise when it fills up.
@@ -142,6 +147,8 @@ enum Job {
         current_rate: f64,
         peak_rate: f64,
         speed: SpeedSeries,
+        /// See [`Worker::live_sizes`].
+        shown: Vec<PathBuf>,
     },
     Cleaning {
         started: Instant,
@@ -236,6 +243,7 @@ impl Worker {
                     current_rate,
                     peak_rate,
                     speed,
+                    ..
                 }),
                 None,
             ) => {
@@ -260,8 +268,8 @@ impl Worker {
                     entries,
                     stats: ScanStats {
                         current_rate: *current_rate,
-                        avg_rate,
                         peak_rate: *peak_rate,
+                        speed: speed.points.clone(),
                     },
                 }
             }
@@ -293,6 +301,31 @@ impl Worker {
             lock(&self.shared).results.get(root),
             Some(Outcome::Ready(..))
         )
+    }
+
+    /// Whether no background job runs.
+    #[cfg(test)]
+    pub fn is_idle(&self) -> bool {
+        self.wake.active.load(Ordering::Relaxed) == 0
+    }
+
+    /// Shows finished results without reading the disk.
+    #[cfg(test)]
+    pub fn put(
+        &self,
+        report: ScanReport,
+        run: ScanRun,
+        index: sweep_domain::entities::file_index::FileIndex,
+        dups: sweep_domain::entities::duplicates::DuplicateReport,
+    ) {
+        let mut s = lock(&self.shared);
+        let root = report.root.clone();
+        s.runs.insert(root.clone(), Arc::new(run));
+        s.index.set(Some(Arc::new(index)));
+        s.dup_results
+            .insert(root.clone(), dupes::DupOutcome::Ready(Arc::new(dups)));
+        s.results
+            .insert(root, Outcome::Ready(Arc::new(report), SystemTime::now()));
     }
 
     /// Messages that came in since the last call, oldest first.
@@ -327,7 +360,10 @@ impl Worker {
     }
 
     fn start_scan(&self, root: PathBuf, mode: ScanMode) {
-        let scanner = JwalkScanner::new(self.exclusions());
+        let scanner = JwalkScanner {
+            subfolders: Some(<_>::default()),
+            ..JwalkScanner::new(self.exclusions())
+        };
         {
             let mut s = lock(&self.shared);
             if s.jobs.contains_key(&root) {
@@ -342,6 +378,7 @@ impl Worker {
                 current_rate: 0.0,
                 peak_rate: 0.0,
                 speed: SpeedSeries::default(),
+                shown: Vec::new(),
             };
             s.jobs.insert(root.clone(), job);
         }
@@ -362,7 +399,11 @@ impl Worker {
             let current = Arc::ptr_eq(&worker.exclusions(), &scanner.exclusions);
             let outcome = outcome.map(|report| {
                 if current {
-                    worker.save_report(report)
+                    let inside = scanner
+                        .subfolders
+                        .as_deref()
+                        .map(|s| std::mem::take(&mut *lock(s)));
+                    worker.save_report(report, inside.unwrap_or_default())
                 } else {
                     (Arc::new(report), None)
                 }
@@ -381,16 +422,25 @@ impl Worker {
                         Some(g) => s.growth.insert(root.clone(), g),
                         None => s.growth.remove(&root),
                     };
+                    let mut quick = false;
                     if let Some(Job::Scanning {
                         started,
                         peak_rate,
                         speed,
+                        shown: mut folders,
                         ..
                     }) = job
                     {
                         let entries = scanner.progress.load(Ordering::Relaxed);
                         let elapsed = started.elapsed();
+                        quick = elapsed < Duration::from_secs(1);
                         let avg_rate = entries as f64 / elapsed.as_secs_f64().max(0.05);
+                        let sizes: Vec<_> = report
+                            .children
+                            .iter()
+                            .map(|c| (c.path.clone(), c.bytes))
+                            .collect();
+                        sizes::keep_places(&mut folders, &sizes, 100);
                         let run = ScanRun {
                             entries,
                             elapsed,
@@ -398,10 +448,15 @@ impl Worker {
                             // Short scans may finish before the first 0.3 s sample.
                             peak_rate: peak_rate.max(avg_rate),
                             speed: speed.finish(),
+                            folders,
                         };
                         s.runs.insert(root.clone(), Arc::new(run));
                     }
-                    if s.notify_on_scan {
+                    // The Trash is read on its own when its page opens: nobody waits for it.
+                    // Nor for a small folder that is read while it opens.
+                    let unasked = quick && mode != ScanMode::Fresh;
+                    if s.notify_on_scan && !unasked && crate::trash_dir().is_none_or(|t| t != root)
+                    {
                         let label = root.file_name().map_or_else(
                             || root.display().to_string(),
                             |n| n.to_string_lossy().into_owned(),
@@ -409,9 +464,9 @@ impl Worker {
                         s.notices.push(Notice {
                             title: "Scan complete",
                             text: format!(
-                                "{label} · {} ({} files)",
+                                "{label} · {} ({})",
                                 format_bytes(report.total_bytes),
-                                report.file_count
+                                crate::view::plural(report.file_count, "file")
                             ),
                             ok: true,
                         });
@@ -457,9 +512,29 @@ impl Worker {
     /// Trashes `items` (`noun` names one, for the toast), then rescans `root` so the report
     /// reflects the freed space. Duplicate results drop the trashed files.
     pub fn clean(&self, root: PathBuf, items: Vec<TrashItem>, noun: &'static str) {
+        self.trash(root, None, items, noun);
+    }
+
+    /// Like [`Self::clean`] for an app and its `leftovers`, which stay when the app does.
+    pub fn uninstall(&self, root: PathBuf, app: TrashItem, leftovers: Vec<TrashItem>) {
+        self.trash(root, Some(app), leftovers, "item");
+    }
+
+    fn trash(
+        &self,
+        root: PathBuf,
+        app: Option<TrashItem>,
+        items: Vec<TrashItem>,
+        noun: &'static str,
+    ) {
         {
             let mut s = lock(&self.shared);
             if s.jobs.contains_key(&root) {
+                s.notices.push(Notice {
+                    title: "Nothing was moved",
+                    text: "A scan is still running. Try again when it is done.".into(),
+                    ok: false,
+                });
                 return;
             }
             // Sizes change for the cleaned folder, everything above it and everything inside it.
@@ -474,10 +549,31 @@ impl Worker {
         }
         self.spawn(move |worker| {
             let result = run(async {
-                CleanJunkUseCase::new(Arc::new(worker.trash_executor()))
-                    .execute(&items)
-                    .await
-                    .map_err(|e| e.to_string())
+                let clean = CleanJunkUseCase::new(Arc::new(worker.trash_executor()));
+                match &app {
+                    // Already gone when the user moved it in the Finder.
+                    Some(app) if app.path.symlink_metadata().is_ok() => {
+                        let out = clean
+                            .uninstall(app, &items)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        match out.failed.first() {
+                            Some((_, e)) if out.trashed.is_empty() => {
+                                let hint = if cfg!(target_os = "macos") {
+                                    " Try moving it to the Trash in the Finder, which can ask for \
+                                     your password, then press Remove here again for the rest."
+                                } else {
+                                    ""
+                                };
+                                Err(format!(
+                                    "The app could not be moved, so its data was kept.{hint} ({e})"
+                                ))
+                            }
+                            _ => Ok(out),
+                        }
+                    }
+                    _ => clean.execute(&items).await.map_err(|e| e.to_string()),
+                }
             });
             let result = result.and_then(|r| r);
             if let Ok(out) = &result
@@ -491,6 +587,9 @@ impl Worker {
             }
             let mut s = lock(&worker.shared);
             s.jobs.remove(&root);
+            if app.is_some() {
+                extras::prune_apps(&mut s, &HashSet::new());
+            }
             let show_clean_notice = match &result {
                 Ok(out) => s.notify_on_clean || !out.failed.is_empty(),
                 Err(_) => true,
@@ -541,6 +640,7 @@ impl Worker {
             let mut s = lock(&self.shared);
             dupes::prune(&mut s, paths);
             files::prune(&mut s, paths);
+            extras::prune_apps(&mut s, paths);
         }
         self.prune_index(paths);
         self.mark_saved_outdated(paths);

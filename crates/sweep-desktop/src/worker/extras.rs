@@ -1,7 +1,7 @@
 //! Background jobs for Git-Aware Repo Cleaner, App Uninstaller, AI ActionPlan,
 //! Automation Rules, System Process/Port Inspector, Deep Dev & AI Caches, and Clutter Sweep.
 
-use super::{Notice, Worker, lock, run};
+use super::{Notice, Shared, Worker, lock, run};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -111,6 +111,17 @@ impl ExtrasShared {
         self.deep = None;
         self.clutter = None;
         self.plan = None;
+    }
+}
+
+/// Drops the apps and leftovers that are gone after `paths` were removed.
+pub(super) fn prune_apps(s: &mut Shared, paths: &HashSet<PathBuf>) {
+    if let Some(apps) = &mut s.extras.apps {
+        let apps = Arc::make_mut(apps);
+        apps.retain(|a| a.app_path.exists());
+        for app in apps {
+            app.leftovers.retain(|l| !paths.contains(&l.path));
+        }
     }
 }
 

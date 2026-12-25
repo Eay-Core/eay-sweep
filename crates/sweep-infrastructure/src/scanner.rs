@@ -3,14 +3,22 @@ use async_trait::async_trait;
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 use sweep_application::ports::{AppError, FileScannerPort, ScannedFile};
 use sweep_application::use_cases::analyze_disk::DirSummary;
+use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::junk::{Markers, classify_dir};
 use sweep_domain::value_objects::exclusions::Exclusions;
+
+/// Folders with at least this many entries get a report of their own in
+/// [`JwalkScanner::subfolders`]. Reading a smaller one again takes a moment.
+pub const SUBFOLDER_MIN_ENTRIES: u64 = 3000;
+
+/// Folders with the bytes found in each so far.
+pub type FolderSizes = Vec<(PathBuf, Arc<AtomicU64>)>;
 
 /// Parallel directory scanner. Symlinks are not followed; unreadable entries are skipped.
 /// Sizes are what files occupy on disk (sparse files count their allocated blocks, hard
@@ -19,10 +27,16 @@ use sweep_domain::value_objects::exclusions::Exclusions;
 pub struct JwalkScanner {
     /// Entries visited so far in the current scan, for live progress in the UI.
     pub progress: Arc<AtomicU64>,
+    /// Bytes found so far in each folder directly inside the one that is summarized, in the order
+    /// they were started. The files next to them are under the path of that folder itself.
+    pub sizes: Arc<Mutex<FolderSizes>>,
     /// Set to abort a running [`FileScannerPort::summarize_directory`]; the caller resets it.
     pub cancel: Arc<AtomicBool>,
     /// Folders that are never entered.
     pub exclusions: Arc<Exclusions>,
+    /// When set, collects a report of every big folder inside the summarized one, so opening
+    /// it later needs no scan.
+    pub subfolders: Option<Arc<Mutex<Vec<ScanReport>>>>,
 }
 
 impl JwalkScanner {
@@ -78,12 +92,15 @@ impl FileScannerPort for JwalkScanner {
         self.progress.store(0, Ordering::Relaxed);
         let ctx = Ctx {
             top: top_files,
+            subfolders: self.subfolders.as_deref(),
+            sizes: &self.sizes,
             progress: &self.progress,
             cancel: &self.cancel,
             exclusions: &self.exclusions,
             seen_links: Mutex::new(HashSet::new()),
         };
-        let sum = summarize(root, DirSummary::root(top_files), &ctx);
+        ctx.sizes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let sum = summarize(root, DirSummary::root(top_files), None, &ctx);
         if self.cancel.load(Ordering::Relaxed) {
             return Err(AppError::Io("scan cancelled".into()));
         }
@@ -96,6 +113,8 @@ impl FileScannerPort for JwalkScanner {
         self.progress.store(0, Ordering::Relaxed);
         let ctx = Ctx {
             top: 0,
+            subfolders: None,
+            sizes: &self.sizes,
             progress: &self.progress,
             cancel: &self.cancel,
             exclusions: &self.exclusions,
@@ -173,8 +192,19 @@ fn list(dir: &Path, min: u64, ctx: &Ctx) -> Vec<ScannedFile> {
     files
 }
 
+impl Ctx<'_> {
+    fn size_of(&self, folder: &Path) -> Arc<AtomicU64> {
+        let size = Arc::new(AtomicU64::new(0));
+        let mut sizes = self.sizes.lock().unwrap_or_else(|e| e.into_inner());
+        sizes.push((folder.to_path_buf(), size.clone()));
+        size
+    }
+}
+
 struct Ctx<'a> {
     top: usize,
+    subfolders: Option<&'a Mutex<Vec<ScanReport>>>,
+    sizes: &'a Mutex<FolderSizes>,
     progress: &'a AtomicU64,
     cancel: &'a AtomicBool,
     exclusions: &'a Exclusions,
@@ -195,7 +225,7 @@ fn ensure_dir(root: &Path) -> Result<(), AppError> {
 
 /// Bytes a file occupies on disk; 0 for repeat sightings of a hard-linked inode.
 #[cfg(unix)]
-fn disk_size(meta: &fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
+pub(crate) fn disk_size(meta: &fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     use std::os::unix::fs::MetadataExt;
     if first_link(meta, seen) {
         meta.blocks() * 512
@@ -205,7 +235,7 @@ fn disk_size(meta: &fs::Metadata, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
 }
 
 #[cfg(not(unix))]
-fn disk_size(meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
+pub(crate) fn disk_size(meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
     meta.len()
 }
 
@@ -228,7 +258,8 @@ fn first_link(_meta: &fs::Metadata, _seen: &Mutex<HashSet<(u64, u64)>>) -> bool 
 /// Reads `dir`, adds its files (all before any subdirectory, as [`DirSummary`] requires),
 /// then folds its subdirectories in parallel (rayon work
 /// stealing). Only per-directory summaries are alive at any time, never the file list.
-fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
+/// `size` counts for the folder at the top that `dir` is in; `None` when `dir` is above those.
+fn summarize(dir: &Path, mut sum: DirSummary, size: Option<&AtomicU64>, ctx: &Ctx) -> DirSummary {
     if ctx.cancel.load(Ordering::Relaxed) {
         return sum;
     }
@@ -256,12 +287,28 @@ fn summarize(dir: &Path, mut sum: DirSummary, ctx: &Ctx) -> DirSummary {
         let name = entry.file_name();
         sum.add_file(&name.to_string_lossy(), size, || entry.path());
     }
+    match size {
+        Some(size) => _ = size.fetch_add(sum.bytes, Ordering::Relaxed),
+        None => ctx.size_of(dir).store(sum.bytes, Ordering::Relaxed),
+    }
     let kids = subdirs
         .into_par_iter()
         .fold(
             || sum.sibling(),
             |mut acc, path| {
-                let child = summarize(&path, DirSummary::new(ctx.top), ctx);
+                let own = size.is_none().then(|| ctx.size_of(&path));
+                let size = size.or(own.as_deref());
+                let child = match ctx.subfolders {
+                    None => summarize(&path, DirSummary::new(ctx.top), size, ctx),
+                    Some(kept) => {
+                        let child = summarize(&path, DirSummary::root(ctx.top), size, ctx);
+                        if child.files + child.dirs >= SUBFOLDER_MIN_ENTRIES {
+                            let report = child.clone().into_report(path.clone());
+                            kept.lock().unwrap_or_else(|e| e.into_inner()).push(report);
+                        }
+                        child
+                    }
+                };
                 acc.add_dir(path, child);
                 acc
             },
@@ -304,6 +351,15 @@ mod tests {
         assert_eq!(r.junk.len(), 1);
         assert!(r.junk[0].bytes > 0 && r.junk[0].bytes < r.total_bytes);
         assert_eq!(scanner.progress.load(Ordering::Relaxed), 7);
+        // `a` with all that is in it, and `b.txt` under the root.
+        let sizes = scanner.sizes.lock().unwrap();
+        let size = |p: &Path| {
+            let (_, size) = sizes.iter().find(|(q, _)| q == p).unwrap();
+            size.load(Ordering::Relaxed)
+        };
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(size(&root) + size(&root.join("a")), r.total_bytes);
+        assert!(size(&root) > 0 && size(&root.join("a")) > size(&root));
         assert_eq!(flat.unwrap().len(), 7);
     }
 

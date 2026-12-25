@@ -17,7 +17,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
     let folder = super::root_label(&app.root);
 
-    let guard_pill = Status::new("SafetyGuard active", StatusKind::Online)
+    let guard_pill = Status::new("Protected folders are skipped", StatusKind::Online)
         .pulse(false)
         .build(arena, t);
     let ai_status = match app.worker.ai_health() {
@@ -94,8 +94,8 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             arena,
             t,
             IconKind::Wand2,
-            "Dry-run folder organizer",
-            "Draft a structured ActionPlan using Smart Local Rules (offline) or your local eay-core daemon (http://127.0.0.1:20129). Every step is previewed and validated by SafetyGuard before anything moves.",
+            "Tidy this folder",
+            "Smart tidy sorts loose files by type without a network. eay-core AI follows your own instruction. You see every step before anything moves.",
             Vec::new(),
         ),
         PlanState::Drafting { started, label } => {

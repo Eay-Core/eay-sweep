@@ -6,9 +6,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::backup::{BackupMode, BackupRecord, BackupTarget, BackupTargetConfig};
 use sweep_infrastructure::backup::{
-    list_rclone_remotes, load_backup_history, load_targets, restore_local_backup, run_backup,
-    save_backup_history, save_targets, test_target,
+    list_rclone_remotes, load_backup_history, load_targets, move_secrets, restore_backup,
+    run_backup, save_backup_history, save_targets, target_of, test_target, with_secret,
 };
+use sweep_infrastructure::secrets;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,10 +25,19 @@ pub enum BackupJobState {
 
 impl Worker {
     pub fn init_backup(&self, targets_path: Option<&Path>, history_path: Option<&Path>) {
+        let mut targets = load_targets(targets_path);
+        if targets_path.is_some() {
+            // Earlier versions kept the passwords in this file.
+            let before = targets.clone();
+            move_secrets(&mut targets, secrets::save);
+            if targets != before {
+                save_targets(targets_path, &targets);
+            }
+        }
         let mut s = lock(&self.shared);
         s.backup_targets_path = targets_path.map(Path::to_path_buf);
         s.backup_history_path = history_path.map(Path::to_path_buf);
-        s.backup_targets = load_targets(targets_path);
+        s.backup_targets = targets;
         s.backup_history = load_backup_history(history_path);
         s.rclone_remotes = list_rclone_remotes();
     }
@@ -51,9 +61,12 @@ impl Worker {
     pub fn add_backup_target(&self, name: String, target: BackupTarget) -> Uuid {
         let mut s = lock(&self.shared);
         let id = Uuid::new_v4();
-        s.backup_targets
-            .push(BackupTargetConfig { id, name, target });
+        let mut added = [BackupTargetConfig { id, name, target }];
         let path = s.backup_targets_path.clone();
+        if path.is_some() {
+            move_secrets(&mut added, secrets::save);
+        }
+        s.backup_targets.extend(added);
         let copy = s.backup_targets.clone();
         drop(s);
         save_targets(path.as_deref(), &copy);
@@ -66,14 +79,17 @@ impl Worker {
         let path = s.backup_targets_path.clone();
         let copy = s.backup_targets.clone();
         drop(s);
+        if path.is_some() {
+            secrets::delete(id);
+        }
         save_targets(path.as_deref(), &copy);
     }
 
-    pub fn test_backup_target(&self, target: BackupTarget) {
-        let label = target.kind_label().to_string();
+    pub fn test_backup_target(&self, cfg: BackupTargetConfig) {
+        let label = cfg.target.kind_label().to_string();
         lock(&self.shared).backup_state = BackupJobState::Testing(label);
         self.spawn(move |worker| {
-            let res = test_target(&target);
+            let res = with_secret(cfg).and_then(|c| test_target(&c.target));
             match &res {
                 Ok(msg) => worker.notify("Target ready", msg.clone(), true),
                 Err(e) => worker.notify("Target error", e.clone(), false),
@@ -118,13 +134,11 @@ impl Worker {
                     return;
                 }
             };
-            match rt.block_on(run_backup(
-                &cfg,
-                &source,
-                mode,
-                compress,
-                &worker.exclusions(),
-            )) {
+            let exclusions = worker.exclusions();
+            let backup = with_secret(cfg).and_then(|cfg| {
+                rt.block_on(run_backup(&cfg, &source, mode, compress, &exclusions))
+            });
+            match backup {
                 Ok(rec) => {
                     if rec.offloaded {
                         worker.files_removed(&HashSet::from([source.clone()]));
@@ -155,21 +169,34 @@ impl Worker {
     }
 
     pub fn restore_backup(&self, record_id: Uuid) {
-        let rec = lock(&self.shared)
-            .backup_history
-            .iter()
-            .find(|r| r.id == record_id)
-            .cloned();
-        let Some(rec) = rec else {
+        let mut s = lock(&self.shared);
+        if matches!(s.backup_state, BackupJobState::Running(_)) {
+            return;
+        }
+        let Some(rec) = s.backup_history.iter().find(|r| r.id == record_id).cloned() else {
             return;
         };
-        self.spawn(move |worker| match restore_local_backup(&rec) {
-            Ok(path) => worker.notify(
-                "Backup restored",
-                format!("Restored to {}", path.display()),
-                true,
-            ),
-            Err(e) => worker.notify("Restore failed", e, false),
+        let target = target_of(&rec, &s.backup_targets).cloned();
+        s.backup_state = BackupJobState::Running(format!(
+            "Restoring {} from {}",
+            rec.source_path.display(),
+            rec.target_name
+        ));
+        drop(s);
+        self.spawn(move |worker| {
+            let restored = target
+                .map(with_secret)
+                .transpose()
+                .and_then(|t| restore_backup(&rec, t.as_ref().map(|t| &t.target)));
+            lock(&worker.shared).backup_state = BackupJobState::Idle;
+            match restored {
+                Ok(path) => worker.notify(
+                    "Backup restored",
+                    format!("Restored to {}", path.display()),
+                    true,
+                ),
+                Err(e) => worker.notify("Restore failed", e, false),
+            }
         });
     }
 }

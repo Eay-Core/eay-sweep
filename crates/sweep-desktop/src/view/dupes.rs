@@ -1,6 +1,6 @@
 use super::icons;
 use super::kit;
-use super::{SIDEBAR_W, fmt_count, plural, progress, root_label};
+use super::{fmt_count, plural, progress, root_label};
 use crate::worker::DupState;
 use crate::*;
 use eayui_components::{
@@ -24,7 +24,7 @@ enum Line {
 /// Search controls, progress, or the groups of identical files with Smart Select.
 pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let intro = format!(
-        "Compares files of {} or more in {}: same size, then the first 8 KB, then a full BLAKE3 hash. \
+        "Compares files of {} or more in {}: size first, then the start of the file, then all of it. \
          Dependency/build folders, .git and hard links are skipped.",
         format_bytes(DUP_MIN_SIZE),
         root_label(&app.root)
@@ -57,9 +57,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             };
             let entries = if stage == STAGE_LIST { done } else { 0 };
             let p = progress(arena, t, what, entries, started);
-            let bar_w =
-                (arena.viewport_width - SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg - 32.0)
-                    .max(200.0);
+            let bar_w = super::page_width(arena, t).max(200.0);
             let ratio = if total > 0 {
                 done as f32 / total as f32
             } else {
@@ -131,8 +129,7 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
         .filter(|(f, _)| app.dup_selected.contains(&f.path))
         .fold((0u64, 0u64), |(n, b), (_, s)| (n + 1, b + s));
     let busy = app.worker.running().contains(&app.root);
-    let list_h =
-        kit::list_height(lines.len(), ROW_H).min((arena.viewport_height - 300.0).max(280.0));
+    let list_h = (arena.viewport_height - 300.0).max(280.0);
     let rel = |p: &std::path::Path| p.strip_prefix(&r.root).unwrap_or(p).display().to_string();
 
     let actions = ui!(arena, t =>
@@ -199,7 +196,7 @@ fn results(app: &SweepApp, r: &DuplicateReport, arena: &mut UiArena, t: &EayThem
                         )
                     }
                 }
-            }),
+            }, overscan: 3, shrink_to_fit),
         ])
     );
     kit::panel(

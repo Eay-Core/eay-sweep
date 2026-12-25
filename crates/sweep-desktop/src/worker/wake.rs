@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-/// Redraw pace while a job runs, so counters move.
-const BUSY_TICK: Duration = Duration::from_millis(250);
+/// Redraw pace while a job runs, so counters move. Nothing on the job screens animates by itself:
+/// that would redraw the whole window at the rate of the display.
+const BUSY_TICK: Duration = Duration::from_millis(100);
 /// How often the ticker looks around while idle; it only redraws every [`IDLE_REDRAW`].
 const IDLE_TICK: Duration = Duration::from_secs(20);
 const IDLE_REDRAW: Duration = Duration::from_secs(60);

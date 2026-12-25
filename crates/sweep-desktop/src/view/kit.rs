@@ -127,12 +127,6 @@ impl<'a> ListRow<'a> {
     }
 }
 
-/// Height at which a `VirtualList` of `rows` shows every row: 4 px between rows, plus its own
-/// padding and border.
-pub fn list_height(rows: usize, row_h: f32) -> f32 {
-    rows as f32 * (row_h + 4.0) + 18.0
-}
-
 /// Right-aligned size/amount label for list trailing slots.
 pub fn amount(arena: &mut UiArena, t: &EayTheme, text: String) -> NodeId {
     ui!(arena, t => Text(text, size: t.type_scale.small, weight: SemiBold, no_wrap: true))

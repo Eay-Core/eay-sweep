@@ -40,11 +40,12 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let targets = app.worker.backup_targets();
     let history = app.worker.backup_history();
     let state = app.worker.backup_state();
+    let busy = matches!(state, BackupJobState::Running(_));
 
     let status_banner = match state {
         BackupJobState::Idle => None,
         BackupJobState::Running(ref msg) => Some(ui!(arena, t =>
-            AlertBanner("Backup in progress", msg.clone(), tone: BadgeTone::Info)
+            AlertBanner("Working…", msg.clone(), tone: BadgeTone::Info)
         )),
         BackupJobState::Testing(ref k) => Some(ui!(arena, t =>
             AlertBanner("Testing target…", format!("Checking connectivity to {k}"), tone: BadgeTone::Info)
@@ -112,7 +113,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         arena,
         t,
         "Backup & Offload Options",
-        "Offload only moves the local source to Trash after upload & checksum verification succeed.",
+        "Offload moves the original to the Trash only after the copy was checked. A backup never replaces an earlier one.",
         None,
         options_body,
     );
@@ -364,13 +365,10 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 } else {
                     ui!(arena, t => Badge("Backed up", tone: BadgeTone::Success))
                 };
-                let mut trailing = vec![tag];
-                if rec.can_restore_local {
-                    trailing.push(ui!(arena, t =>
-                        Button("Restore", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_BACKUP_RESTORE_BASE + i as u64))
-                    ));
-                }
-                row.trailing = trailing;
+                let restore = ui!(arena, t =>
+                    Button("Restore", variant: ButtonVariant::Outline, size: ControlSize::Sm, disabled: busy, on_click: msg(ACT_BACKUP_RESTORE_BASE + i as u64))
+                );
+                row.trailing = vec![tag, restore];
                 row.build(arena, t)
             })
             .collect();

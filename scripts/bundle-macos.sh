@@ -33,14 +33,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc by default for local dev. Pass SIGN_IDENTITY (e.g. "Developer ID Application: ...")
-# to sign with hardened runtime and a secure timestamp (required for Apple notarization
-# and keeping Full Disk Access grants stable across updates).
+# Pass SIGN_IDENTITY (e.g. "Developer ID Application: ...") to sign with hardened runtime and
+# a secure timestamp, as Apple notarization needs. Without it a local build is signed with an
+# "Apple Development" certificate if there is one, else ad-hoc. macOS ties Full Disk Access to
+# the exact build when it is signed ad-hoc, so every rebuild loses it while Settings shows it on.
 identity="${SIGN_IDENTITY:--}"
 if [ "$identity" != "-" ]; then
   codesign --force --deep --options runtime --timestamp --sign "$identity" "$app"
   codesign --verify --strict --verbose=2 "$app"
 else
-  codesign --force --sign "-" "$app"
+  dev=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2}' | sort | head -1)
+  codesign --force --sign "${dev:--}" "$app"
 fi
 echo "$app"

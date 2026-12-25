@@ -6,8 +6,8 @@ use super::{plural, progress};
 use crate::worker::DeepState;
 use crate::*;
 use eayui_components::{
-    Badge, BadgeTone, Button, ButtonVariant, Chart, ChartKind, ChartPoint, ChipItem, Chips,
-    ControlSize, IconKind, ItemGroup, ui,
+    Badge, BadgeTone, BarList, BarListItem, Button, ButtonVariant, ChipItem, Chips, ControlSize,
+    IconKind, ItemGroup, ui,
 };
 use eayui_core::{EayTheme, NodeId, Rgba, UiArena};
 use sweep_domain::entities::dev_deep::DeepCategory;
@@ -122,42 +122,19 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 );
             }
 
-            let avail = (arena.viewport_width
-                - super::SIDEBAR_W
-                - 2.0 * t.space.sm
-                - 2.0 * t.space.lg
-                - 32.0)
-                .max(280.0);
-            let chart_points: Vec<ChartPoint> = filtered
-                .iter()
-                .take(8)
-                .map(|(_, item)| {
-                    ChartPoint::new(
-                        item.label.as_str(),
-                        (item.size_bytes as f64 / 1_048_576.0).round() as f32,
-                    )
-                    .color(match item.category {
-                        DeepCategory::AiModels => c.accent,
-                        DeepCategory::XcodeSimulators => c.info,
-                        DeepCategory::Docker => c.warning,
-                        DeepCategory::PackageCaches => c.success,
-                    })
-                })
-                .collect();
-            let chart = Chart::new(chart_points)
-                .kind(ChartKind::HorizontalBar)
-                .value_suffix(" MB")
-                .show_values(true)
-                .size(avail, 220.0)
-                .framed(false)
-                .build(arena, t);
+            let bars = BarList::new(filtered.iter().take(8).map(|(_, item)| {
+                BarListItem::new(item.label.as_str(), item.size_bytes as f64)
+                    .detail(item.category.label())
+                    .value(format_bytes(item.size_bytes))
+            }))
+            .build(arena, t);
             let chart_panel = kit::panel(
                 arena,
                 t,
                 "Largest deep caches",
-                "Footprint in MB by category.",
+                "What takes the most space.",
                 None,
-                chart,
+                bars,
             );
 
             let rows: Vec<NodeId> = filtered

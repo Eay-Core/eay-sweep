@@ -29,7 +29,10 @@ open target/release/eay-sweep.app
 Then add it under System Settings > Privacy & Security > Full Disk Access with **+**
 (or drag the app into the list) and restart it.
 
-Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `target/`, Python/Gradle/JS build caches, Xcode DerivedData) only go to the OS Trash after a confirmation dialog, and every path is re-checked by `SafetyGuard`.
+Without an "Apple Development" certificate in your keychain the bundle is signed ad-hoc, and macOS
+drops the access on every rebuild although the switch stays on. Remove the app from the list and add it again.
+
+Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `target/`, Python/Gradle/JS build caches, Xcode DerivedData, app caches on macOS) only go to the OS Trash after a confirmation dialog, and every path is re-checked by `SafetyGuard`.
 
 **Duplicates** compares files of 1 MB or more in three stages (size, first 8 KB, full BLAKE3 hash) and skips dependency/build folders, `.git` and hard links. Hashes are cached in `hash_cache.json` next to the history, so a rescan only reads changed files. Smart Select keeps the oldest or newest copy; the last copy of a file can never be selected.
 
@@ -41,7 +44,11 @@ Phase 1 is read-only until you confirm: junk folders (`node_modules`, Rust `targ
 
 **Excluded folders** (Preferences) are never scanned, listed or cleaned, also by the MCP server. The list is `exclusions.json` next to the history.
 
-**Drives** lists every mounted drive with its free space (sidebar and Overview); click one to scan it.
+**Drives** lists every mounted drive with its free space (sidebar, and Overview when there is more than one); click one to scan it.
+
+**Drag and drop:** drop a folder on the window to scan it, or drag a row out of the Explorer to copy it to another app.
+
+**Shortcuts:** `Cmd/Ctrl+K` search, `Cmd/Ctrl+R` scan again, `Cmd/Ctrl+O` choose a folder.
 
 ### Windows installer
 [packaging/windows/eay-sweep.iss](packaging/windows/eay-sweep.iss) is an Inno Setup script. The release workflow builds it into `eay-sweep-vX.Y.Z-windows-x64-setup.exe`. To build it locally on Windows: `cargo build --release -p sweep-desktop`, then `iscc packaging\windows\eay-sweep.iss`.

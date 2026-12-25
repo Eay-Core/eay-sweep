@@ -12,6 +12,9 @@ pub struct SavedScan {
     /// The app moved files in or around this folder after the scan.
     #[serde(default)]
     pub outdated: bool,
+    /// The [`SavedScan::JUNK_RULES`] it was made with.
+    #[serde(default)]
+    pub junk_rules: u32,
 }
 
 /// Sizes of an earlier scan of the same folder.
@@ -49,6 +52,9 @@ impl SavedScan {
     /// twice in a row does not wipe the comparison.
     pub const BASELINE_MIN_AGE_SECS: i64 = 3600;
 
+    /// Raise it when the scan recognizes more or less junk, so that older scans are refreshed.
+    pub const JUNK_RULES: u32 = 1;
+
     /// Wraps a new report, choosing what to compare it to from the previous saved scan.
     pub fn new(report: ScanReport, scanned_unix: i64, previous: Option<Self>) -> Self {
         let baseline = previous.and_then(|p| {
@@ -67,11 +73,14 @@ impl SavedScan {
             report,
             baseline,
             outdated: false,
+            junk_rules: Self::JUNK_RULES,
         }
     }
 
     pub fn is_fresh(&self, now_unix: i64) -> bool {
-        !self.outdated && (0..Self::FRESH_SECS).contains(&(now_unix - self.scanned_unix))
+        !self.outdated
+            && self.junk_rules == Self::JUNK_RULES
+            && (0..Self::FRESH_SECS).contains(&(now_unix - self.scanned_unix))
     }
 }
 
@@ -119,6 +128,7 @@ mod tests {
                 .map(|(p, bytes)| SizedPath {
                     path: p.into(),
                     bytes: *bytes,
+                    is_file: false,
                 })
                 .collect(),
             ..ScanReport::default()
@@ -176,5 +186,11 @@ mod tests {
             ..s
         };
         assert!(!outdated.is_fresh(1001));
+        let older_version = SavedScan {
+            outdated: false,
+            junk_rules: 0,
+            ..outdated
+        };
+        assert!(!older_version.is_fresh(1001));
     }
 }

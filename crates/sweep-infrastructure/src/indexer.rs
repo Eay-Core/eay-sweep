@@ -1,8 +1,11 @@
 //! Fast cancellable directory indexer producing a [`FileIndex`] with bottom-up folder sizes.
 
 use crate::exclusions::ensure_scannable;
+use crate::scanner::disk_size;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 use sweep_application::ports::AppError;
@@ -28,7 +31,8 @@ pub fn build_index(
     ensure_scannable(exclusions, root)?;
     progress.store(0, Ordering::Relaxed);
     let mut out = IndexBuilder::new(root.to_path_buf(), MAX_INDEX_ENTRIES);
-    walk(root, exclusions, progress, cancel, &mut out);
+    let seen = Mutex::new(HashSet::new());
+    walk(root, exclusions, progress, cancel, &seen, &mut out);
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::Io("indexing cancelled".into()));
     }
@@ -40,6 +44,7 @@ fn walk(
     exclusions: &Exclusions,
     progress: &AtomicU64,
     cancel: &AtomicBool,
+    seen: &Mutex<HashSet<(u64, u64)>>,
     out: &mut IndexBuilder,
 ) {
     let Ok(read) = fs::read_dir(dir) else {
@@ -70,31 +75,36 @@ fn walk(
             }
             progress.fetch_add(1, Ordering::Relaxed);
             out.begin_dir(name.to_str(), entry.metadata().map_or(0, |m| modified(&m)));
-            walk(&path, exclusions, progress, cancel, out);
+            walk(&path, exclusions, progress, cancel, seen, out);
             out.end_dir();
         } else if kind.is_file()
             && let Ok(meta) = entry.metadata()
         {
             progress.fetch_add(1, Ordering::Relaxed);
-            out.push_file(name.to_str(), disk_size(&meta), modified(&meta));
+            out.push_file(name.to_str(), disk_size(&meta, seen), modified(&meta));
         }
     }
-}
-
-#[cfg(unix)]
-fn disk_size(meta: &fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.blocks().saturating_mul(512)
-}
-
-#[cfg(not(unix))]
-fn disk_size(meta: &fs::Metadata) -> u64 {
-    meta.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sizes_agree_with_the_disk_report() {
+        use crate::scanner::JwalkScanner;
+        use sweep_application::ports::FileScannerPort;
+        let root = std::env::temp_dir().join(format!("sweep-indexer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("deps")).unwrap();
+        fs::write(root.join("app"), vec![1u8; 9000]).unwrap();
+        fs::hard_link(root.join("app"), root.join("deps/app-link")).unwrap();
+        let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+        let index = build_index(&root, &Exclusions::default(), &progress, &cancel).unwrap();
+        let report = JwalkScanner::default().summarize_directory(&root, 10);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(index.total_size(), report.unwrap().bytes);
+    }
 
     #[test]
     fn indexes_a_tree_without_excluded_folders() {

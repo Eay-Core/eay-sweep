@@ -135,6 +135,38 @@ fn saved_report_is_shown_without_a_scan() {
 }
 
 #[test]
+fn a_big_folder_opens_from_the_scan_above_it() {
+    let f = Fixture::new();
+    let big = f.root.join("big");
+    for i in 0..sweep_infrastructure::scanner::SUBFOLDER_MIN_ENTRIES {
+        std::fs::write(big.join(format!("{i}.rs")), b"x").unwrap();
+    }
+    let w = f.worker();
+    w.scan(f.root.clone());
+    idle(&w);
+
+    // Gone from the disk after the scan: only the kept report still knows it.
+    std::fs::remove_file(big.join("0.rs")).unwrap();
+    let files = |w: &Worker| {
+        w.open(big.clone());
+        idle(w);
+        let RootState::Ready { report, .. } = w.state(&big) else {
+            panic!("shown");
+        };
+        assert_eq!(report.children.len() as u64, report.file_count);
+        report.file_count
+    };
+    let all = sweep_infrastructure::scanner::SUBFOLDER_MIN_ENTRIES + 1;
+    assert_eq!(files(&w), all, "not scanned again");
+    assert!(w.last_run(&big).is_none());
+    assert_eq!(files(&f.worker()), all, "nor after a restart");
+
+    let next = f.worker();
+    next.files_removed(&HashSet::from([big.join("0.rs")]));
+    assert_eq!(files(&next), all - 1, "changed: scanned again");
+}
+
+#[test]
 fn changing_exclusions_drops_old_results_and_scans_again() {
     let f = Fixture::new();
     let w = f.worker();
@@ -168,4 +200,23 @@ fn a_damaged_exclusion_list_is_reported_and_kept() {
     let aside = std::fs::read(f.dir.join("exclusions.damaged.json")).unwrap();
     assert_eq!(aside, b"[oops");
     assert!(f.worker().take_notices().is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_folder_that_opens_now_makes_the_saved_report_old() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let lock_big = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(f.root.join("big"), mode).unwrap();
+    };
+    lock_big(0o000);
+    let w = f.worker();
+    w.scan(f.root.clone());
+    idle(&w);
+    let still_locked = f.worker().show_saved_report(&f.root);
+    lock_big(0o755);
+    assert_eq!(still_locked, Some(true), "a new scan would find the same");
+    assert_eq!(f.worker().show_saved_report(&f.root), Some(false));
 }

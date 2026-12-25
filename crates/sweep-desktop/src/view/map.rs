@@ -1,12 +1,11 @@
-//! Dedicated full-width interactive GPU storage map powered by `eayui 0.20.0`'s
-//! upgraded `TreemapCanvas` (7 semantic tones, subtitles, values, and share badges).
+//! Storage map: a full-width treemap of the folder and its largest items.
 
-use super::kit::{self, ListRow};
+use super::kit;
 use super::{plural, rel};
 use crate::*;
 use eayui_components::{
-    BadgeTone, Button, ButtonVariant, ControlSize, Icon, IconKind, ItemGroup, StatTile,
-    TreemapCanvas, TreemapItem, TreemapTone, ui,
+    BadgeTone, Button, ButtonVariant, ControlSize, IconKind, StatTile, TreemapCanvas, TreemapItem,
+    TreemapTone, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
@@ -24,8 +23,7 @@ const TONES: [TreemapTone; 6] = [
 
 pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let avail =
-        (arena.viewport_width - super::SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg).max(360.0);
+    let avail = super::page_width(arena, t).max(360.0);
     let map_w = (avail - 2.0 * CARD_PAD).max(280.0);
     let map_h = (arena.viewport_height - 340.0).clamp(360.0, 620.0);
     let total = r.total_bytes.max(1) as f32;
@@ -51,9 +49,8 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         .iter()
         .take(40)
         .map(|s| {
-            let is_file = r.largest_files.iter().any(|f| f.path == s.path);
             let share = format!("{:.1}%", s.bytes as f32 / total * 100.0);
-            (rel(r, &s.path), format_bytes(s.bytes), share, is_file)
+            (rel(r, &s.path), format_bytes(s.bytes), share, s.is_file)
         })
         .collect();
 
@@ -69,15 +66,12 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             } else {
                 TONES[i % TONES.len()]
             };
-            let mut item = TreemapItem::new(name.as_str(), s.bytes as f64)
+            TreemapItem::new(name.as_str(), s.bytes as f64)
                 .value_label(val.as_str())
                 .delta(pct.as_str())
                 .subtitle(if *is_file { "File" } else { "Folder" })
-                .tone(tone);
-            if !is_file {
-                item = item.on_click(msg(ACT_DRILL_BASE + i as u64));
-            }
-            item
+                .tone(tone)
+                .on_click(msg(ACT_DRILL_BASE + i as u64))
         })
         .collect();
 
@@ -86,7 +80,7 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             TreemapCanvas(&cells, map_w, map_h),
             Row(w_full, gap: t.space.sm, items_center, wrap, children: [
                 Text(
-                    "Rendered on the GPU via eayui TreemapCanvas. Click any folder block to drill inside.",
+                    "Click a folder to open it, or a file to find it in the Explorer.",
                     color: c.text_muted,
                     size: t.type_scale.caption,
                 ),
@@ -99,7 +93,7 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         arena,
         t,
         avail,
-        "Interactive GPU Treemap",
+        "Space by item",
         &format!(
             "{} · {}",
             plural(r.children.len() as u64, "item"),
@@ -108,39 +102,7 @@ pub fn view(r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         map_body,
     );
 
-    let mut rows = Vec::new();
-    for (i, s) in r.children.iter().take(12).enumerate() {
-        let is_file = r.largest_files.iter().any(|f| f.path == s.path);
-        let name = rel(r, &s.path);
-        let pct = format!("{:.1}% of this folder", s.bytes as f32 / total * 100.0);
-        let mut trailing = vec![kit::amount(arena, t, format_bytes(s.bytes))];
-        if !is_file {
-            trailing.push(
-                ui!(arena, t => Icon(IconKind::ChevronRight, size: 14.0, color: c.text_muted)),
-            );
-        }
-        let mut row = ListRow::new(
-            if is_file {
-                IconKind::File
-            } else {
-                IconKind::Folder
-            },
-            &name,
-            &pct,
-        );
-        row.trailing = trailing;
-        row.on_click = (!is_file).then_some(ACT_DRILL_BASE + i as u64);
-        rows.push(row.build(arena, t));
-    }
-    let list = ItemGroup::new(rows).gap(2.0).build(arena, t);
-    let ranked = kit::panel(
-        arena,
-        t,
-        "Top blocks",
-        "Largest immediate children in this directory.",
-        None,
-        list,
-    );
+    let ranked = super::overview::biggest(r, 12, arena, t);
 
     ui!(arena, t => Column(w_full, gap: t.space.md, children: [stats, map_panel, ranked]))
 }

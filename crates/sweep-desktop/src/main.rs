@@ -6,25 +6,30 @@ mod actions;
 mod ids;
 mod prefs;
 mod queries;
+#[cfg(test)]
+mod site_shots;
 mod toasts;
+#[cfg(test)]
+mod ui_tests;
 mod view;
 mod worker;
 
 pub use ids::*;
 
-use eayui_core::app::{AppHandle, EayApp, run_app};
-use eayui_core::{ActionId, ColorRole, EayTheme, NodeId, Rgba, UiArena};
-use prefs::{Preferences, TOAST_DURATION_CHOICES};
+use eayui_core::app::{AppHandle, DroppedFile, EayApp, WindowConfig, run_app};
+use eayui_core::{ActionId, ClipboardData, ColorRole, EayTheme, NodeId, Rgba, UiArena};
+use prefs::{Background, GlassBlur, Preferences, TOAST_DURATION_CHOICES, ThemeChoice};
 
 #[cfg(target_os = "macos")]
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/eay-sweep-mark-256.png");
-use std::collections::HashSet;
+const APP_ICON: &[u8] = include_bytes!("../../../assets/eay-sweep.icns");
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sweep_application::ports::ScannedFile;
 use sweep_application::use_cases::clean_junk::TrashItem;
 use sweep_application::use_cases::filter_files::{AgeFilter, FileFilter, SizeFilter};
+use sweep_domain::entities::apps::InstalledApp;
 use sweep_domain::entities::backup::{BackupMode, BackupTarget};
 use sweep_domain::entities::clutter::ClutterKind;
 use sweep_domain::entities::dev_deep::DeepCategory;
@@ -34,11 +39,11 @@ use sweep_domain::entities::repo::RepoAgeFilter;
 use sweep_domain::entities::rules::{AutomationRule, RuleAction};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::services::file_kind::FileCategory;
-use sweep_domain::services::junk::JunkKind;
+use sweep_domain::services::junk::{JunkKind, OpenApp, cache_in_use};
 use sweep_domain::value_objects::exclusions::Exclusions;
 use sweep_infrastructure::clutter::reveal_in_file_manager;
 use sweep_infrastructure::drives::{Drive, list_drives};
-use sweep_infrastructure::exclusions::{app_data_dir, exclusions_file};
+use sweep_infrastructure::exclusions::app_data_dir;
 use sweep_infrastructure::history_repo::JsonHistoryRepo;
 use uuid::Uuid;
 use winit::keyboard::{ModifiersState, NamedKey};
@@ -79,6 +84,15 @@ impl FileChartMode {
             Self::Bar => "Bar",
         }
     }
+}
+
+/// The theme of the window. It shows the desktop only where the canvas is clear.
+fn app_theme(dark: bool, glass: bool) -> EayTheme {
+    let mut theme = brand_theme(dark);
+    if glass {
+        theme.colors.canvas = theme.colors.canvas.with_alpha(0.0);
+    }
+    theme
 }
 
 /// Unified Obsidian Dark / Alabaster Light brand theme matching `eay-core.github.io` & `eay-workspace`.
@@ -221,6 +235,10 @@ const PAGE_COUNT: usize = 17;
 pub struct SweepApp {
     theme: EayTheme,
     dark_mode: bool,
+    /// What the OS last reported, for [`ThemeChoice::System`].
+    system_dark: bool,
+    /// Set once the window runs.
+    handle: Option<AppHandle>,
     root: PathBuf,
     roots: Vec<PathBuf>,
     /// Mounted drives, re-read at most every [`DRIVES_TTL`] (on the next click).
@@ -316,9 +334,12 @@ impl SweepApp {
         let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("/"));
         let explorer_dir = root.clone();
         let prefs = Preferences::load(prefs_file().as_deref());
+        let dark_mode = prefs.theme.is_dark(true);
         let mut app = Self {
-            theme: brand_theme(true),
-            dark_mode: true,
+            theme: app_theme(dark_mode, prefs.glass),
+            dark_mode,
+            system_dark: true,
+            handle: None,
             root,
             roots,
             drives: list_drives(),
@@ -401,7 +422,7 @@ impl SweepApp {
             .set_notification_prefs(app.prefs.notify_on_scan, app.prefs.notify_on_clean);
         app.worker
             .init_rules(rules_file().as_deref(), home.as_deref());
-        app.worker.init_exclusions(exclusions_file());
+        app.worker.init_exclusions(data_file("exclusions.json"));
         app.worker.init_saved_scans(data_file("scans"));
         app.worker.init_index_cache(data_file("file_index.bin"));
         app.worker.init_hash_cache(hash_cache_file());
@@ -411,7 +432,7 @@ impl SweepApp {
         );
         app.backup_active_target = app.worker.backup_targets().first().map(|t| t.id);
         // Quietly check GitHub Releases for a newer version on startup (if enabled).
-        if app.prefs.auto_check_updates {
+        if app.prefs.auto_check_updates && !cfg!(test) {
             app.worker.check_for_updates(false);
         }
         // An explicit folder argument means "show me this one"; without it, only show what an
@@ -499,25 +520,47 @@ impl SweepApp {
             .collect()
     }
 
-    pub(crate) fn pending_app_removal(&self) -> Option<(String, Vec<TrashItem>)> {
-        let idx = self.app_confirm_idx?;
+    pub(crate) fn app_to_remove(&self) -> Option<InstalledApp> {
         let AppsState::Ready(apps) = self.worker.apps_state() else {
             return None;
         };
-        let app = apps.get(idx)?;
-        let mut items = vec![TrashItem {
-            path: app.app_path.clone(),
+        apps.get(self.app_confirm_idx?).cloned()
+    }
+
+    /// The app to remove and what it left elsewhere.
+    fn pending_app_removal(&self) -> Option<(TrashItem, Vec<TrashItem>)> {
+        let app = self.app_to_remove()?;
+        let item = TrashItem {
+            path: app.app_path,
             bytes: app.app_bytes,
             reason: format!("Uninstalled app {}", app.name),
-        }];
-        for leftover in &app.leftovers {
-            items.push(TrashItem {
-                path: leftover.path.clone(),
-                bytes: leftover.bytes,
-                reason: format!("Leftover ({}) for {}", leftover.kind, app.name),
-            });
+        };
+        let leftovers = app
+            .leftovers
+            .into_iter()
+            .map(|l| TrashItem {
+                path: l.path,
+                bytes: l.bytes,
+                reason: format!("Leftover ({}) for {}", l.kind, app.name),
+            })
+            .collect();
+        Some((item, leftovers))
+    }
+
+    /// Drops the removal of an app that is open: it would write its files again.
+    fn refuse_open_app(&mut self) {
+        let Some(app) = self.app_to_remove() else {
+            return;
+        };
+        let id = app.bundle_id.as_deref();
+        if open_apps().iter().any(|o| Some(o.id.as_str()) == id) {
+            self.app_confirm_idx = None;
+            self.worker.notify(
+                "The app is open",
+                format!("Quit {} first, then remove it.", app.name),
+                false,
+            );
         }
-        Some((app.name.clone(), items))
     }
 
     pub(crate) fn selected_deep_items(&self) -> Vec<TrashItem> {
@@ -562,15 +605,53 @@ impl SweepApp {
     fn take_picked_folders(&mut self) {
         for (purpose, dir) in self.worker.take_picked() {
             match purpose {
-                FolderPurpose::Open => {
-                    if !self.roots.contains(&dir) {
-                        self.roots.insert(0, dir.clone());
-                    }
-                    self.open(dir);
-                }
+                FolderPurpose::Open => self.add_root(dir),
                 FolderPurpose::BackupTarget => self.backup_local_path = dir.display().to_string(),
                 FolderPurpose::Exclude => self.exclude(dir),
             }
+        }
+    }
+
+    /// Lists `dir` under Locations and opens it.
+    fn add_root(&mut self, dir: PathBuf) {
+        if !self.roots.contains(&dir) {
+            self.roots.insert(0, dir.clone());
+        }
+        self.open(dir);
+    }
+
+    /// Applies the chosen theme, or the one of the OS.
+    fn apply_theme(&mut self) {
+        self.dark_mode = self.prefs.theme.is_dark(self.system_dark);
+        self.theme = app_theme(self.dark_mode, self.prefs.glass);
+    }
+
+    fn set_theme(&mut self, choice: ThemeChoice) {
+        self.prefs.theme = choice;
+        self.prefs.save(prefs_file().as_deref());
+        self.apply_theme();
+    }
+
+    /// Shows `path` selected in its folder on the Explorer page.
+    fn show_in_explorer(&mut self, path: PathBuf) {
+        if let Some(parent) = path.parent() {
+            self.explorer_dir = parent.to_path_buf();
+        }
+        self.explorer_selected = Some(path);
+        self.explorer_query.clear();
+        self.page = PAGE_EXPLORER;
+    }
+
+    /// Copies without blocking the window; the outcome comes back as a toast.
+    fn copy(&self, data: ClipboardData) {
+        if let Some(handle) = &self.handle {
+            handle.write_clipboard(data, |r| {
+                msg(if r.is_ok() {
+                    ACT_COPY_DONE
+                } else {
+                    ACT_COPY_FAILED
+                })
+            });
         }
     }
 
@@ -622,6 +703,38 @@ impl SweepApp {
             });
         } else {
             self.selected.extend(paths);
+        }
+    }
+
+    /// Unselects the caches of apps that are open: an app can break when they disappear.
+    fn keep_open_app_caches(&mut self) {
+        let open = open_apps();
+        let in_use = self
+            .with_report(|r| {
+                r.junk
+                    .iter()
+                    .filter(|j| {
+                        matches!(j.kind, JunkKind::AppCache | JunkKind::WindowsBrowserCache)
+                    })
+                    .filter(|j| self.selected.contains(&j.path))
+                    .filter_map(|j| {
+                        Some((j.path.clone(), cache_in_use(&j.path, &open)?.name.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut names = BTreeSet::new();
+        for (path, name) in in_use {
+            self.selected.remove(&path);
+            names.insert(name);
+        }
+        if !names.is_empty() {
+            let names = Vec::from_iter(names).join(", ");
+            self.worker.notify(
+                "Caches in use were left out",
+                format!("Quit these apps to clean their caches: {names}"),
+                false,
+            );
         }
     }
 
@@ -709,8 +822,27 @@ impl EayApp for SweepApp {
         self.on_action(msg.0);
     }
 
+    fn on_drag(&mut self, msg: Self::Msg, x: f32, _y: f32) {
+        let value = match msg.0 {
+            ACT_GLASS_TRANSPARENCY => &mut self.prefs.glass_transparency,
+            ACT_GLASS_SHINE => &mut self.prefs.glass_shine,
+            _ => return,
+        };
+        // In steps of 5, so a drag does not write the file for every pixel.
+        let new = (x.clamp(0.0, 1.0) * 20.0).round() as u8 * 5;
+        if *value != new {
+            *value = new;
+            self.prefs.save(prefs_file().as_deref());
+        }
+    }
+
     fn title(&self) -> &str {
         "eay-sweep"
+    }
+
+    fn window(&self) -> WindowConfig {
+        // shortcut: only macOS has been looked at, turn it on for Windows 11 after a check there.
+        WindowConfig::new().transparent(cfg!(target_os = "macos"))
     }
 
     fn theme(&self) -> &EayTheme {
@@ -718,8 +850,27 @@ impl EayApp for SweepApp {
     }
 
     fn on_system_theme(&mut self, dark: bool) {
-        self.dark_mode = dark;
-        self.theme = brand_theme(dark);
+        self.system_dark = dark;
+        self.apply_theme();
+    }
+
+    fn on_file_drop(&mut self, file: DroppedFile, _pos: (f32, f32)) {
+        let Some(path) = file.path().map(Path::to_path_buf) else {
+            return;
+        };
+        // A row of the Explorer dragged and let go over this window is not a new folder.
+        if self.page == PAGE_EXPLORER && self.explorer_entries().iter().any(|e| e.path == path) {
+            return;
+        }
+        // Of a file, its folder is what can be scanned.
+        let dir = if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent().map(Path::to_path_buf)
+        };
+        if let Some(dir) = dir {
+            self.add_root(dir);
+        }
     }
 
     fn on_field_change(&mut self, field: u64, text: &str) {
@@ -773,6 +924,7 @@ impl EayApp for SweepApp {
     }
 
     fn on_start(&mut self, handle: AppHandle) {
+        self.handle = Some(handle.clone());
         self.worker.start(move || handle.request_redraw());
     }
 
@@ -780,7 +932,13 @@ impl EayApp for SweepApp {
         if !self.dock_icon_set {
             self.dock_icon_set = true;
             set_macos_dock_icon();
+            extend_under_title_bar();
         }
+        blur_desktop(
+            view::backdrop::shows_desktop(&self.prefs, arena),
+            self.dark_mode,
+            self.prefs.glass_blur,
+        );
         self.take_picked_folders();
         self.sync_index();
         self.toasts
@@ -871,8 +1029,11 @@ fn plain_path(path: PathBuf) -> PathBuf {
     plain.unwrap_or(path)
 }
 
-/// A file in the app's data folder.
+/// A file in the app's data folder. Tests have none, so they never touch the user's data.
 fn data_file(name: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     app_data_dir().map(|d| d.join(name))
 }
 
@@ -918,6 +1079,35 @@ pub fn trash_dir() -> Option<PathBuf> {
     }
 }
 
+/// Whether macOS lets the app read protected folders such as the Trash. Asked once, because a
+/// change only counts after a restart.
+pub fn full_disk_access() -> bool {
+    static ACCESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACCESS.get_or_init(|| {
+        let denied = |e: std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+        trash_dir().is_none_or(|t| !std::fs::read_dir(t).is_err_and(denied))
+    })
+}
+
+/// The apps that are open now. Only known on macOS: Windows itself refuses to move files in use.
+fn open_apps() -> Vec<OpenApp> {
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .map(|app| OpenApp {
+            name: app
+                .localizedName()
+                .map_or_else(String::new, |s| s.to_string()),
+            id: app
+                .bundleIdentifier()
+                .map_or_else(String::new, |s| s.to_string()),
+        })
+        .collect();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 /// Opens System Settings at Privacy & Security > Full Disk Access.
 fn open_full_disk_access_settings() {
     #[cfg(target_os = "macos")]
@@ -958,43 +1148,6 @@ fn open_path(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Copies UTF-8 text to the OS clipboard without extra crate dependencies.
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("pbcopy");
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut c = Command::new("clip");
-        c.creation_flags(CREATE_NO_WINDOW);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = Command::new("xclip");
-        c.args(["-selection", "clipboard"]);
-        c
-    };
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("clipboard command exited with {status}"))
-    }
-}
-
 fn main() -> eayui_core::Result<()> {
     run_app(SweepApp::new())
 }
@@ -1007,7 +1160,7 @@ fn set_macos_dock_icon() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let data = NSData::with_bytes(APP_ICON_PNG);
+    let data = NSData::with_bytes(APP_ICON);
     if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
         let app = NSApplication::sharedApplication(mtm);
         unsafe { app.setApplicationIconImage(Some(&img)) };
@@ -1016,3 +1169,107 @@ fn set_macos_dock_icon() {
 
 #[cfg(not(target_os = "macos"))]
 fn set_macos_dock_icon() {}
+
+/// Whether the desktop can show through the window. Tests have no window.
+const SEE_THROUGH: bool = cfg!(all(target_os = "macos", not(test)));
+
+/// Height of the title bar that the pages are drawn under.
+const TITLE_BAR: f32 = if SEE_THROUGH { 28.0 } else { 0.0 };
+
+/// Lets the window draw under its title bar, which is a grey strip over the glass otherwise.
+#[cfg(target_os = "macos")]
+fn extend_under_title_bar() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWindowStyleMask, NSWindowTitleVisibility};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        let mask = window.styleMask();
+        if mask.contains(NSWindowStyleMask::Titled) {
+            window.setStyleMask(mask | NSWindowStyleMask::FullSizeContentView);
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn extend_under_title_bar() {}
+
+/// Shows the blurred desktop behind the pages, or takes it away. This is the plain blur of macOS:
+/// its Liquid Glass (`SystemGlass` in eayui) costs the GPU two to three times as much for a whole
+/// window, also when nothing moves.
+#[cfg(target_os = "macos")]
+fn blur_desktop(on: bool, dark: bool, blur: GlassBlur) {
+    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSApplication, NSAutoresizingMaskOptions, NSVisualEffectBlendingMode,
+        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+        NSWindowStyleMask,
+    };
+    use std::cell::RefCell;
+    /// On, dark and the material.
+    type Look = (bool, bool, GlassBlur);
+    thread_local! {
+        /// The view, and what it shows.
+        static BLUR: RefCell<Option<(Retained<NSVisualEffectView>, Look)>> =
+            const { RefCell::new(None) };
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    BLUR.with_borrow_mut(|pane| {
+        if pane.is_none() && on {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            let content = windows
+                .iter()
+                .find(|w| w.styleMask().contains(NSWindowStyleMask::Titled))
+                .and_then(|w| w.contentView());
+            // SAFETY: the parent of the content view lives as long as the window.
+            let frame = content.as_ref().and_then(|c| unsafe { c.superview() });
+            let (Some(content), Some(frame)) = (content, frame) else {
+                return;
+            };
+            let view = NSVisualEffectView::new(mtm);
+            view.setFrame(frame.bounds());
+            view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            view.setState(NSVisualEffectState::Active);
+            frame.addSubview_positioned_relativeTo(
+                &view,
+                NSWindowOrderingMode::Below,
+                Some(&content),
+            );
+            // Not `dark` yet, so the look is set below.
+            *pane = Some((view, (on, !dark, blur)));
+        }
+        if let Some((view, shown)) = pane
+            && *shown != (on, dark, blur)
+        {
+            // SAFETY: names that AppKit exports.
+            let name = unsafe {
+                if dark {
+                    NSAppearanceNameDarkAqua
+                } else {
+                    NSAppearanceNameAqua
+                }
+            };
+            view.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            view.setMaterial(match blur {
+                GlassBlur::Vivid => NSVisualEffectMaterial::HUDWindow,
+                GlassBlur::Soft => NSVisualEffectMaterial::Popover,
+                GlassBlur::Frosted => NSVisualEffectMaterial::UnderWindowBackground,
+            });
+            view.setHidden(!on);
+            *shown = (on, dark, blur);
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn blur_desktop(_on: bool, _dark: bool, _blur: GlassBlur) {}

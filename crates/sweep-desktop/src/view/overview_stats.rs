@@ -1,23 +1,18 @@
-//! Overview header: space hero with composition bar, junk call-to-action, counts and the
+//! Overview header: space hero with the ring of folders, junk call-to-action, counts and the
 //! last scan's performance (kept after the live scan view is gone).
 
-use super::plural;
+use super::{plural, ring};
 use crate::worker::ScanRun;
 use crate::*;
 use eayui_components::{
-    Button, ButtonVariant, Chart, ChartKind, ChartPoint, ControlSize, Icon, IconKind,
-    RollingNumber, ui,
+    Button, ButtonVariant, ControlSize, Icon, IconKind, RollingNumber, Sparkline, SparklineVariant,
+    ui,
 };
 use eayui_core::{
     BorderRadius, BorderSides, BoxDecoration, EayTheme, FontWeight, Gradient, NodeId, Rgba, UiArena,
 };
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
-
-/// Fixed height of the composition bar.
-const BAR_H: f32 = 10.0;
-/// Categories shown in the bar legend; the rest fold into "Other".
-const LEGEND: usize = 5;
 
 /// `bytes` as a number, decimals and unit for an odometer (`1.4`, 1, `" GB"`).
 pub fn scaled(bytes: u64) -> (f64, u8, &'static str) {
@@ -59,16 +54,24 @@ pub fn compact(n: f64) -> String {
     }
 }
 
+/// `42%`, or `<1%` for a share that is there but would round to nothing.
+pub(super) fn share_label(share: f32) -> String {
+    if share < 0.005 {
+        "<1%".into()
+    } else {
+        format!("{:.0}%", share * 100.0)
+    }
+}
+
 /// Surface with a faint diagonal wash of `tint`, so cards read as distinct objects.
 fn tinted(t: &EayTheme, tint: Rgba) -> BoxDecoration {
     let c = &t.colors;
     BoxDecoration::new()
         .gradient(Gradient::linear(
             135.0,
-            tint.with_alpha(0.10),
-            c.surface.with_alpha(0.0),
+            c.surface.lerp(tint, 0.10).with_alpha(c.surface.a),
+            c.surface,
         ))
-        .color(c.surface)
         .border(BorderSides::all(1.0, c.border))
         .border_radius(BorderRadius::all(t.radius.lg))
 }
@@ -135,10 +138,9 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
     )
 }
 
-/// Total size, a stacked bar of file categories with legend, and share of the drive.
+/// Total size, the ring of the biggest folders, and share of the drive.
 fn hero(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
-    let palette = &c.chart;
     let (value, decimals, unit) = scaled(r.total_bytes);
     let big = RollingNumber::new(1, value)
         .decimals(decimals)
@@ -149,33 +151,17 @@ fn hero(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> No
         .build(arena, t);
     let folder = super::root_label(&r.root);
 
-    let total = r.total_bytes.max(1) as f32;
-    let mut cats: Vec<_> = r.categories.iter().filter(|x| x.bytes > 0).collect();
-    cats.sort_by_key(|x| std::cmp::Reverse(x.bytes));
-    let colour = |i: usize| palette[i % palette.len()];
-    let segments: Vec<NodeId> = cats
-        .iter()
-        .enumerate()
-        .map(|(i, cat)| {
-            let share = cat.bytes as f32 / total;
-            ui!(arena, t => Container(grow: share.max(0.004), basis: 0.0, h: BAR_H, bg: colour(i)))
-        })
-        .collect();
-    let legend: Vec<NodeId> = cats
-        .iter()
-        .take(LEGEND)
-        .enumerate()
-        .map(|(i, cat)| {
-            let pct = format!("{:.0}%", cat.bytes as f32 / total * 100.0);
-            ui!(arena, t =>
-                Row(gap: 6.0, items_center, children: [
-                    Container(w: 8.0, h: 8.0, rounded: 4.0, bg: colour(i)),
-                    Text(cat.category.label(), size: t.type_scale.caption, color: c.text_secondary, no_wrap: true),
-                    Text(pct, size: t.type_scale.caption, weight: SemiBold, no_wrap: true),
-                ])
-            )
-        })
-        .collect();
+    let folders = ring::places(app, r);
+    let ring = ring::ring(
+        &folders,
+        r.total_bytes,
+        132.0,
+        None,
+        app.dark_mode,
+        arena,
+        t,
+    );
+    let legend = ring::legend(&folders, r.total_bytes, true, app.dark_mode, arena, t);
 
     // Share of the drive this folder lives on (longest mount prefix wins).
     let drive = app
@@ -222,14 +208,9 @@ fn hero(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> No
                         Text(folder, size: t.type_scale.small, weight: SemiBold, no_wrap: true),
                     ]),
                 ]),
-                big,
-                Column(w_full, gap: t.space.sm, children: [
-                    Row(w_full, h: BAR_H, rounded: BAR_H / 2.0, clip, gap: 2.0, children: [
-                        for s in segments { s }
-                    ]),
-                    Row(w_full, gap: t.space.md, wrap, children: [
-                        for l in legend { l }
-                    ]),
+                Row(w_full, gap: t.space.lg, items_center, children: [
+                    ring,
+                    Column(grow: 1.0, basis: 0.0, min_w: 0.0, gap: t.space.sm, children: [big, legend]),
                 ]),
                 if let Some(d) = drive_line { d }
             ]
@@ -334,6 +315,21 @@ fn count_tile(
     )
 }
 
+/// The speed of a scan over time. Needs two points for a line; a very short scan has no curve.
+pub(super) fn speed_curve(
+    speed: &[f32],
+    (w, h): (f32, f32),
+    arena: &mut UiArena,
+    t: &EayTheme,
+) -> Option<NodeId> {
+    (speed.len() >= 2).then(|| {
+        Sparkline::new(speed)
+            .variant(SparklineVariant::Line)
+            .size(w, h)
+            .build(arena, t)
+    })
+}
+
 /// Duration, peak and average speed, and the speed curve of the last finished scan.
 fn scan_run(run: &ScanRun, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
@@ -361,21 +357,7 @@ fn scan_run(run: &ScanRun, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         ),
         fig("Entries", compact(run.entries as f64), c.text, arena),
     ];
-    // Needs two points for a line; a very short scan has no curve to show.
-    let curve = (run.speed.len() >= 2).then(|| {
-        let points: Vec<ChartPoint> = run
-            .speed
-            .iter()
-            .enumerate()
-            .map(|(i, v)| ChartPoint::new(format!("{i}"), *v).color(c.accent))
-            .collect();
-        Chart::new(points)
-            .kind(ChartKind::Area)
-            .size(260.0, 64.0)
-            .framed(false)
-            .show_legend(false)
-            .build(arena, t)
-    });
+    let curve = speed_curve(&run.speed, (260.0, 64.0), arena, t);
     let chip = chip(arena, t, IconKind::Zap, c.accent);
     ui!(arena, t =>
         Column(
@@ -413,6 +395,8 @@ mod tests {
         assert_eq!(scaled(512_000), (512.0, 0, " KB"));
         assert_eq!(scaled(3_000_000_000).2, " GB");
         assert_eq!(scaled(2_000_000_000_000).2, " TB");
+        assert_eq!(share_label(0.42), "42%");
+        assert_eq!(share_label(0.0001), "<1%");
         assert_eq!(duration_label(Duration::from_millis(850)), "850ms");
         assert_eq!(duration_label(Duration::from_millis(12_300)), "12.3s");
         assert_eq!(duration_label(Duration::from_secs(65)), "1m 05s");

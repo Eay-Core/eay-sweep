@@ -11,7 +11,7 @@ use eayui_components::{
     DescriptionItem, DescriptionList, Icon, IconKind, TextInput, ToggleGroup, ToggleGroupItem,
     VirtualList, ui,
 };
-use eayui_core::{EayTheme, FontWeight, NodeId, UiArena};
+use eayui_core::{DragOut, EayTheme, FontWeight, NodeId, UiArena};
 use std::path::Path;
 use sweep_domain::entities::file_index::{ExplorerSort, IndexEntry};
 use sweep_domain::value_objects::byte_size::format_bytes;
@@ -94,7 +94,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             }
         })
         .collect();
-    let breadcrumb = Breadcrumb::new(crumb_items).build(arena, t);
+    let breadcrumb = Breadcrumb::new(crumb_items).one_line().build(arena, t);
 
     let sort_toggle = ToggleGroup::new(ExplorerSort::ALL.iter().enumerate().map(|(i, s)| {
         ToggleGroupItem::new(
@@ -156,8 +156,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         };
         kit::empty(arena, t, IconKind::Folder, "Nothing here", msg, Vec::new())
     } else {
-        let list_h =
-            kit::list_height(entries.len(), ROW_H).min((arena.viewport_height - 340.0).max(320.0));
+        let list_h = (arena.viewport_height - 340.0).max(320.0);
         let vlist = ui!(arena, t =>
             VirtualList(entries.len(), ROW_H, list_h, SCROLL_EXPLORER, |a: &mut UiArena, t: &EayTheme, i: usize| {
                 let e = &entries[i];
@@ -167,7 +166,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 } else {
                     icons::file_icon(&e.path)
                 };
-                let pct = e.size as f32 / total_bytes as f32 * 100.0;
+                let pct = share(e.size, total_bytes);
                 let bar_frac = (e.size as f32 / max_entry as f32).clamp(0.02, 1.0);
                 let bar_w = (bar_frac * 90.0).round();
                 let date = chrono::DateTime::from_timestamp(e.modified_unix, 0)
@@ -184,7 +183,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 } else {
                     t.colors.surface
                 };
-                ui!(a, t =>
+                let row = ui!(a, t =>
                     Container(
                         h: ROW_H,
                         w_full,
@@ -195,7 +194,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                         child: Row(h: ROW_H, w_full, gap: t.space.sm, items_center, children: [
                             Icon(icon, size: 16.0, color: tint.unwrap_or(t.colors.text_muted)),
                             Column(grow: 1.0, min_w: 0.0, gap: 1.0, children: [
-                                Text(e.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }, max_lines: 1),
+                                Text(e.name.clone(), size: t.type_scale.small, weight: if selected { FontWeight::SemiBold } else { FontWeight::Medium }, cut: Middle),
                                 Text(sub, size: t.type_scale.caption, color: t.colors.text_muted, max_lines: 1),
                             ]),
                             Container(w: 96.0, h: 6.0, rounded: 3.0, bg: t.colors.elevated, clip, child:
@@ -205,15 +204,20 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                             ),
                             Column(w: 78.0, gap: 1.0, items_end, children: [
                                 Text(format_bytes(e.size), size: t.type_scale.caption, weight: SemiBold),
-                                Text(format!("{pct:.1}%"), size: t.type_scale.caption, color: t.colors.text_muted),
+                                Text(pct, size: t.type_scale.caption, color: t.colors.text_muted),
                             ]),
+                            // Files keep the room of the button, so the columns line up.
+                            Row(w: 36.0, justify_center, children: [
                             if e.is_dir {
                                 Button("", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::ChevronRight, on_click: msg(ACT_EXPLORER_DRILL_BASE + i as u64))
                             }
+                            ]),
                         ])
                     )
-                )
-            })
+                );
+                a.drag_out(row, msg(ACT_DRAGGED_OUT), DragOut::files([&e.path]));
+                row
+            }, overscan: 3, shrink_to_fit)
         );
         let subtitle = if is_searching {
             format!("{} matches across index (largest first)", entries.len())
@@ -232,7 +236,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 fmt_count(idx.len() as u64)
             )
         } else {
-            format!("{listed} · Click or ↑↓ to inspect · Enter or › to open")
+            format!("{listed} · Enter or › opens · drag a row out to copy it")
         };
         kit::panel(arena, t, &subtitle, &note, None, vlist)
     };
@@ -261,6 +265,16 @@ fn indexed_ago(built_unix: i64) -> String {
     }
 }
 
+/// `12.3%`, or `<0.1%` for something small that is there.
+fn share(size: u64, total: u64) -> String {
+    let pct = size as f64 / total.max(1) as f64 * 100.0;
+    if size > 0 && pct < 0.1 {
+        "<0.1%".into()
+    } else {
+        format!("{pct:.1}%")
+    }
+}
+
 fn inspector_panel(
     arena: &mut UiArena,
     t: &EayTheme,
@@ -286,12 +300,11 @@ fn inspector_panel(
         || "Unknown".into(),
         |d| d.format("%Y-%m-%d %H:%M").to_string(),
     );
-    let share = e.size as f32 / parent_total.max(1) as f32 * 100.0;
     let path_str = e.path.display().to_string();
 
     let mut items = vec![
         DescriptionItem::new("Size on disk", format_bytes(e.size)),
-        DescriptionItem::new("Share", format!("{share:.1}%")),
+        DescriptionItem::new("Share", share(e.size, parent_total)),
         DescriptionItem::new("Modified", date),
     ];
     if e.is_dir {
@@ -324,7 +337,7 @@ fn inspector_panel(
                 ]),
             ]),
             Container(w_full, p: t.space.xs, rounded: t.radius.sm, bg: c.elevated, child:
-                Text(path_str, size: t.type_scale.caption, color: c.text_muted)
+                Text(path_str, size: t.type_scale.caption, color: c.text_muted, max_lines: 3, cut: Middle)
             ),
             details,
             Column(w_full, gap: t.space.xs, children: [
@@ -342,7 +355,10 @@ fn inspector_panel(
                     leading_icon: IconKind::ExternalLink,
                     on_click: msg(ACT_EXPLORER_REVEAL),
                 ),
-                Button("Copy path", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Copy, on_click: msg(ACT_EXPLORER_COPY_PATH)),
+                Row(w_full, gap: t.space.xs, children: [
+                    Container(grow: 1.0, basis: 0.0, child: Button("Copy", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Copy, on_click: msg(ACT_EXPLORER_COPY_FILE))),
+                    Container(grow: 1.0, basis: 0.0, child: Button("Copy path", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_EXPLORER_COPY_PATH))),
+                ]),
                 Button("Scan from here", variant: ButtonVariant::Ghost, size: ControlSize::Sm, leading_icon: IconKind::Search, on_click: msg(ACT_EXPLORER_SCAN_HERE)),
                 Button("Backup to cloud", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::CloudUpload, on_click: msg(ACT_EXPLORER_BACKUP)),
                 Button("Offload (free space)", variant: ButtonVariant::Outline, size: ControlSize::Sm, leading_icon: IconKind::Archive, on_click: msg(ACT_EXPLORER_OFFLOAD)),

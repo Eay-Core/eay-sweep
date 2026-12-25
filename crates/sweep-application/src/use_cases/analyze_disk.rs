@@ -43,7 +43,7 @@ type Tally = (u64, u64);
 ///
 /// Within one directory, add all files before any subdirectory: junk classification of a
 /// subdirectory looks at the marker files (e.g. `Cargo.toml`) next to it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DirSummary {
     pub bytes: u64,
     pub files: u64,
@@ -58,7 +58,7 @@ pub struct DirSummary {
     categories: [Tally; FileCategory::ALL.len()],
     /// Source files outside junk dirs, so dependencies don't drown out your own code.
     languages: [Tally; Language::ALL.len()],
-    /// Immediate entries with their sizes; only tracked for the scan root.
+    /// Immediate entries with their sizes; only tracked for folders that get their own report.
     entries: Option<Vec<SizedPath>>,
     unreadable: Vec<PathBuf>,
     unreadable_count: u64,
@@ -73,7 +73,7 @@ impl DirSummary {
         }
     }
 
-    /// An empty summary for the scan root, which also records its immediate entries.
+    /// An empty summary for a folder that gets its own report: also records its immediate entries.
     pub fn root(top_files: usize) -> Self {
         Self {
             entries: Some(Vec::new()),
@@ -110,10 +110,15 @@ impl DirSummary {
                 entries.push(SizedPath {
                     path: path.clone(),
                     bytes: size,
+                    is_file: true,
                 });
             }
             if qualifies {
-                self.insert_largest(SizedPath { path, bytes: size });
+                self.insert_largest(SizedPath {
+                    path,
+                    bytes: size,
+                    is_file: true,
+                });
             }
         }
     }
@@ -133,6 +138,7 @@ impl DirSummary {
             entries.push(SizedPath {
                 path: path.clone(),
                 bytes: child.bytes,
+                is_file: false,
             });
         }
         self.dirs += 1;
