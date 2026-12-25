@@ -383,6 +383,8 @@ mod tests {
         assert!(!JunkKind::NodeModules.is_global_cache());
     }
 
+    // Windows reads the root of these macOS paths as `\`.
+    #[cfg(not(windows))]
     #[test]
     fn app_caches_leave_out_apple_ides_and_unknown_folders() {
         let app = |p: &str| {
