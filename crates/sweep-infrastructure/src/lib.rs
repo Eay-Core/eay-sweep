@@ -15,6 +15,7 @@ pub mod metadata;
 pub mod rules_repo;
 pub mod scan_store;
 pub mod scanner;
+pub mod secrets;
 pub mod system;
 pub mod trash_executor;
 pub mod updater;

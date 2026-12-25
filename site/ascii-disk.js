@@ -9,32 +9,24 @@
   if (!ctx) return;
 
   const captionEl = document.getElementById("rig-caption");
-  const readoutEl = document.getElementById("rig-readout");
-  const metricLeftEl = document.getElementById("ascii-metric-left");
-  const metricRightEl = document.getElementById("ascii-metric-right");
-  const progressBarEl = document.getElementById("ascii-progress-bar");
-  const statusDotEl = document.getElementById("ascii-status-dot");
-  const tabs = Array.from(document.querySelectorAll(".rig-tab"));
+  const pauseEl = document.getElementById("disk-pause");
+  const tabs = Array.from(document.querySelectorAll(".rig-tab[data-stage]"));
 
   const STAGES = [
     {
-      readout: "01 · SCAN — jwalk + rayon · 84k entries/s",
-      caption: "Parallel scan walks folders read-only, recording sizes, file types, languages, and live peak throughput without touching disk.",
+      caption: "Every folder is read in parallel. Nothing on the disk changes.",
       duration: 4200,
     },
     {
-      readout: "02 · JUNK — 27.1 GB flagged · 25 kinds",
-      caption: "Rebuildable caches (node_modules, target/, Gradle, Xcode, Docker, Windows Temp) and BLAKE3 duplicates light up on the platter map.",
+      caption: "Build output, caches and duplicate files light up.",
       duration: 3600,
     },
     {
-      readout: "03 · CLEAN — Trash-first sweep",
-      caption: "Flagged sectors dissolve into the OS Trash, every move logged in history.json for 1-click non-overwriting Undo.",
+      caption: "What you picked goes to the Trash. Undo puts it back.",
       duration: 4200,
     },
     {
-      readout: "04 · VAULT — S3 / WebDAV verified",
-      caption: "Cold archives are checksum-verified before offload; the disk settles back into a clean, healthy state.",
+      caption: "Files you rarely open move to another drive or the cloud, checked before the local copy goes.",
       duration: 3400,
     },
   ];
@@ -137,7 +129,7 @@
     canvas.height = Math.round(cssH * dpr);
     const fontSize = Math.max(4.6, Math.min(5.6, cssW / 120));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.font = `700 ${fontSize}px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "center";
     cw = ctx.measureText("M").width;
@@ -238,11 +230,10 @@
     stage = (idx + STAGES.length) % STAGES.length;
     stageTime = 0;
     if (fromUser) autoCycle = true;
-    if (readoutEl) readoutEl.textContent = STAGES[stage].readout;
     if (captionEl) captionEl.textContent = STAGES[stage].caption;
     tabs.forEach((tab, i) => {
       tab.classList.toggle("active", i === stage);
-      tab.setAttribute("aria-selected", i === stage ? "true" : "false");
+      tab.setAttribute("aria-pressed", i === stage ? "true" : "false");
     });
     if (reduced) {
       stageTime = STAGES[stage].duration * 0.6;
@@ -256,32 +247,6 @@
     globalTime = 2.4 + idx * 1.1;
     render(0.016, true);
   };
-
-  function updateHUD(progress) {
-    if (progressBarEl) {
-      progressBarEl.style.width = `${Math.round(progress * 100)}%`;
-      progressBarEl.style.background = stage === 1 ? "var(--brass)" : "var(--accent)";
-    }
-    if (metricLeftEl && metricRightEl) {
-      if (stage === 0) {
-        metricLeftEl.textContent = `INDEXING ${Math.floor(12400 + progress * 412800).toLocaleString("en-US")} ENTRIES`;
-        metricRightEl.textContent = `${Math.floor(62 + Math.sin(globalTime * 4.5) * 9 + progress * 22)}k entries/s · read-only`;
-      } else if (stage === 1) {
-        metricLeftEl.textContent = `FLAGGED ${(progress * 27.1).toFixed(1)} GB RECLAIMABLE`;
-        metricRightEl.textContent = `${Math.max(1, Math.round(progress * 25))}/25 cache kinds`;
-      } else if (stage === 2) {
-        metricLeftEl.textContent = `FREED ${(progress * 27.1).toFixed(1)} GB → TRASH`;
-        metricRightEl.textContent = `${(27.1 - progress * 27.1).toFixed(1)} GB remaining`;
-      } else {
-        metricLeftEl.textContent = `BLAKE3 VERIFIED ${Math.round(progress * 100)}%`;
-        metricRightEl.textContent = "27.1 GB reclaimed · clean";
-      }
-    }
-    if (statusDotEl) {
-      statusDotEl.classList.toggle("brass", stage === 1);
-      statusDotEl.classList.toggle("paused", paused);
-    }
-  }
 
   function render(dt, staticOnly) {
     const progress = Math.min(1, Math.max(0, stageTime / STAGES[stage].duration));
@@ -314,7 +279,7 @@
     hX /= hl; hY /= hl; hZ /= hl;
     const sheenAng = Math.atan2(cZ, cX) + Math.PI / 2;
 
-    const scale = Math.min(cssW / 4.6, cssH / 3.4);
+    const scale = Math.min(cssW / 4, cssH / 2.9);
     const TX = 0.25, TY = -0.05, TZ = -0.05;
 
     // Animated parts
@@ -525,10 +490,12 @@
       }
     }
 
-    updateHUD(progress);
   }
 
+  let running = false;
+
   function loop(ts) {
+    if (!running) return;
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
@@ -570,13 +537,22 @@
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
 
-  document.addEventListener("keydown", (e) => {
-    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+  function setPaused(on) {
+    paused = on;
+    if (!pauseEl) return;
+    pauseEl.textContent = on ? "Play" : "Pause";
+  }
+  if (pauseEl) {
+    pauseEl.hidden = reduced;
+    pauseEl.addEventListener("click", () => setPaused(!paused));
+  }
+
+  canvas.addEventListener("keydown", (e) => {
     if (e.key === "ArrowRight") setStage(stage + 1, true);
     if (e.key === "ArrowLeft") setStage(stage - 1, true);
-    if (e.key === " " && e.target === document.body) {
+    if (e.key === " ") {
       e.preventDefault();
-      paused = !paused;
+      setPaused(!paused);
     }
   });
 
@@ -594,6 +570,12 @@
     stageTime = STAGES[0].duration * 0.6;
     render(0, true);
   } else {
-    requestAnimationFrame(loop);
+    // Draw only while the disk is on screen.
+    new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting === running) return;
+      running = entry.isIntersecting;
+      lastTs = 0;
+      if (running) requestAnimationFrame(loop);
+    }).observe(canvas);
   }
 })();

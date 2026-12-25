@@ -264,6 +264,7 @@ pub fn recycle_bin_report(
         let sized = SizedPath {
             path: item.original_path(),
             bytes,
+            is_file,
         };
         if is_file {
             report.largest_files.push(sized.clone());

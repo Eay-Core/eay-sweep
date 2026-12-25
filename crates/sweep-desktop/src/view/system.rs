@@ -6,7 +6,7 @@ use super::{plural, progress};
 use crate::worker::SystemState;
 use crate::*;
 use eayui_components::{
-    Badge, BadgeTone, Button, ButtonVariant, Chart, ChartKind, ChartPoint, ChipItem, Chips,
+    Badge, BadgeTone, BarList, BarListItem, Button, ButtonVariant, ChipItem, Chips,
     CircularProgress, CircularProgressStyle, ControlSize, IconKind, ItemGroup, RollingNumber,
     TextInput, ui,
 };
@@ -203,42 +203,21 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 })
                 .collect();
 
-            let avail = (arena.viewport_width
-                - super::SIDEBAR_W
-                - 2.0 * t.space.sm
-                - 2.0 * t.space.lg
-                - 32.0)
-                .max(280.0);
-            let chart_points: Vec<ChartPoint> = filtered
-                .iter()
-                .take(8)
-                .map(|(_, p)| {
-                    ChartPoint::new(
-                        p.name.as_str(),
-                        (p.memory_bytes as f64 / 1_048_576.0).round() as f32,
-                    )
-                    .color(if p.is_dev { c.accent } else { c.info })
-                })
-                .collect();
-            let chart_panel = if chart_points.is_empty() {
-                None
-            } else {
-                let chart = Chart::new(chart_points)
-                    .kind(ChartKind::HorizontalBar)
-                    .value_suffix(" MB")
-                    .show_values(true)
-                    .size(avail, 220.0)
-                    .framed(false)
-                    .build(arena, t);
-                Some(kit::panel(
+            let chart_panel = (!filtered.is_empty()).then(|| {
+                let bars = BarList::new(filtered.iter().take(8).map(|(_, p)| {
+                    BarListItem::new(p.name.as_str(), p.memory_bytes as f64)
+                        .value(format_bytes(p.memory_bytes))
+                }))
+                .build(arena, t);
+                kit::panel(
                     arena,
                     t,
                     "Top memory processes",
-                    "RSS footprint (MB). Amber = dev stack process.",
+                    "Memory in use right now.",
                     None,
-                    chart,
-                ))
-            };
+                    bars,
+                )
+            });
 
             let proc_rows: Vec<NodeId> = filtered
                 .iter()
@@ -281,7 +260,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 t,
                 "Processes",
                 &format!(
-                    "{} matching · sends SIGTERM after confirmation",
+                    "{} matching · Quit asks before it closes one",
                     plural(filtered.len() as u64, "process")
                 ),
                 None,

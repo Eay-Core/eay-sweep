@@ -9,7 +9,7 @@ pub fn palette_items(app: &SweepApp) -> Vec<CommandItem<'static>> {
         CommandItem::new("Overview", msg(ACT_PAGE_BASE + PAGE_OVERVIEW as u64))
             .detail("Disk summary, charts & treemap"),
         CommandItem::new("Storage map", msg(ACT_PAGE_BASE + PAGE_MAP as u64))
-            .detail("Full-width interactive GPU treemap"),
+            .detail("Every folder and file as a block"),
         CommandItem::new("Explorer", msg(ACT_PAGE_BASE + PAGE_EXPLORER as u64))
             .detail("Storage browser with inspector & quick actions"),
         CommandItem::new("Largest files", msg(ACT_PAGE_BASE + PAGE_FILES as u64))
@@ -17,7 +17,7 @@ pub fn palette_items(app: &SweepApp) -> Vec<CommandItem<'static>> {
         CommandItem::new("Junk cleaner", msg(ACT_PAGE_BASE + PAGE_JUNK as u64))
             .detail("Caches & rebuildable build folders"),
         CommandItem::new("Duplicates", msg(ACT_PAGE_BASE + PAGE_DUPLICATES as u64))
-            .detail("3-stage BLAKE3 duplicate finder"),
+            .detail("Find identical files and keep one"),
         CommandItem::new("Git repos", msg(ACT_PAGE_BASE + PAGE_REPOS as u64))
             .detail("Clean dormant repository build output"),
         CommandItem::new("Processes & Ports", msg(ACT_PAGE_BASE + PAGE_SYSTEM as u64))
@@ -31,7 +31,11 @@ pub fn palette_items(app: &SweepApp) -> Vec<CommandItem<'static>> {
         CommandItem::new("AI Organize", msg(ACT_PAGE_BASE + PAGE_ORGANIZE as u64))
             .detail("Dry-run ActionPlan organizer"),
         CommandItem::new("Rules & MCP", msg(ACT_PAGE_BASE + PAGE_RULES as u64))
-            .detail("Saved rules & stdio MCP server"),
+            .detail("Cleanup rules and access for AI tools"),
+        CommandItem::new("Backup", msg(ACT_PAGE_BASE + PAGE_BACKUP as u64))
+            .detail("Copy or offload to a drive or cloud storage"),
+        CommandItem::new("Preferences", msg(ACT_PAGE_BASE + PAGE_PREFS as u64))
+            .detail("Theme, excluded folders, notifications, updates"),
         CommandItem::new("Trash", msg(ACT_PAGE_BASE + PAGE_TRASH as u64))
             .detail("Inspect and empty Trash"),
         CommandItem::new("History & Undo", msg(ACT_PAGE_BASE + PAGE_HISTORY as u64))

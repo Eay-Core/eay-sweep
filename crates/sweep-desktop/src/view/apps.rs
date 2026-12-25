@@ -6,7 +6,7 @@ use super::{plural, progress};
 use crate::worker::AppsState;
 use crate::*;
 use eayui_components::{
-    Badge, BadgeTone, Button, ButtonVariant, Chart, ChartKind, ChartPoint, ControlSize, IconKind,
+    Badge, BadgeTone, BarList, BarListItem, Button, ButtonVariant, ControlSize, IconKind,
     ItemGroup, TextInput, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
@@ -23,7 +23,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 t,
                 IconKind::Package,
                 "Uninstall apps with their leftovers",
-                "Lists installed apps alongside matching Caches, Application Support, Preferences, Logs, and AppData folders. Everything moves to Trash first.",
+                "Lists installed apps with the settings, data, caches and logs they keep elsewhere. Everything moves to Trash first.",
                 vec![scan_btn],
             )
         }
@@ -130,42 +130,23 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 ])
             );
 
-            let c = &t.colors;
-            let avail = (arena.viewport_width
-                - super::SIDEBAR_W
-                - 2.0 * t.space.sm
-                - 2.0 * t.space.lg
-                - 32.0)
-                .max(280.0);
-            let chart_points: Vec<ChartPoint> = filtered
-                .iter()
-                .take(8)
-                .map(|(_, a)| {
-                    ChartPoint::new(
-                        a.name.as_str(),
-                        (a.total_bytes() as f64 / 1_048_576.0).round() as f32,
-                    )
-                    .color(if !a.leftovers.is_empty() {
-                        c.warning
-                    } else {
-                        c.accent
-                    })
-                })
-                .collect();
-            let chart = Chart::new(chart_points)
-                .kind(ChartKind::HorizontalBar)
-                .value_suffix(" MB")
-                .show_values(true)
-                .size(avail, 220.0)
-                .framed(false)
-                .build(arena, t);
+            let bars = BarList::new(filtered.iter().take(8).map(|(_, a)| {
+                let item = BarListItem::new(a.name.as_str(), a.total_bytes() as f64)
+                    .icon(IconKind::Package)
+                    .value(format_bytes(a.total_bytes()));
+                match a.leftovers.len() as u64 {
+                    0 => item,
+                    n => item.detail(plural(n, "leftover")),
+                }
+            }))
+            .build(arena, t);
             let chart_panel = kit::panel(
                 arena,
                 t,
                 "Heaviest applications",
-                "Total bundle + matched leftovers (MB).",
+                "The app and the files it left elsewhere.",
                 None,
-                chart,
+                bars,
             );
 
             let list = ItemGroup::new(rows).gap(6.0).build(arena, t);
@@ -174,7 +155,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 t,
                 "Installed applications",
                 &format!(
-                    "{} matching ({} total) · removing moves app bundle + matched leftovers to Trash",
+                    "{} matching ({} total) · removing moves the app and its leftovers to the Trash",
                     plural(filtered.len() as u64, "app"),
                     apps.len()
                 ),

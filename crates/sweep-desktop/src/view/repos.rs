@@ -6,8 +6,8 @@ use super::{plural, progress};
 use crate::worker::ReposState;
 use crate::*;
 use eayui_components::{
-    Badge, BadgeTone, Button, ButtonVariant, Chart, ChartKind, ChartPoint, ChipItem, Chips,
-    ControlSize, IconKind, ItemGroup, TextInput, ui,
+    Badge, BadgeTone, BarList, BarListItem, Button, ButtonVariant, ChipItem, Chips, ControlSize,
+    IconKind, ItemGroup, TextInput, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::repo::RepoAgeFilter;
@@ -184,41 +184,20 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 ])
             );
 
-            let avail = (arena.viewport_width
-                - super::SIDEBAR_W
-                - 2.0 * t.space.sm
-                - 2.0 * t.space.lg
-                - 32.0)
-                .max(280.0);
-            let chart_points: Vec<ChartPoint> = filtered
-                .iter()
-                .take(8)
-                .map(|(_, repo)| {
-                    ChartPoint::new(
-                        repo.name.as_str(),
-                        (repo.reclaimable_bytes() as f64 / 1_048_576.0).round() as f32,
-                    )
-                    .color(if repo.idle_days >= 60 {
-                        c.warning
-                    } else {
-                        c.accent
-                    })
-                })
-                .collect();
-            let chart = Chart::new(chart_points)
-                .kind(ChartKind::HorizontalBar)
-                .value_suffix(" MB")
-                .show_values(true)
-                .size(avail, 220.0)
-                .framed(false)
-                .build(arena, t);
+            let bars = BarList::new(filtered.iter().take(8).map(|(_, repo)| {
+                BarListItem::new(repo.name.as_str(), repo.reclaimable_bytes() as f64)
+                    .icon(IconKind::FolderGit)
+                    .detail(format!("idle {}", plural(repo.idle_days, "day")))
+                    .value(format_bytes(repo.reclaimable_bytes()))
+            }))
+            .build(arena, t);
             let chart_panel = kit::panel(
                 arena,
                 t,
                 "Largest reclaimable repos",
-                "Build artifact footprint (MB). Amber = idle 60d+.",
+                "Build output that can be rebuilt, and how long the repo was idle.",
                 None,
-                chart,
+                bars,
             );
 
             let list = ItemGroup::new(rows).gap(6.0).build(arena, t);

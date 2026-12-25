@@ -5,15 +5,15 @@
 //! - `rclone` remotes (40+ cloud providers when `rclone` is installed)
 //!
 //! Includes optional `.tar.gz` compression, BLAKE3 checksum verification, and strict
-//! verify-before-trash offload semantics.
+//! verify-before-trash offload semantics. A backup never replaces an earlier one.
 
 use crate::exclusions::guard;
 use crate::trash_executor::TrashExecutor;
 use chrono::Utc;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use sweep_application::ports::FileOperationPort;
 use sweep_domain::entities::action_plan::{ActionOperation, ActionStep, RiskLevel};
 use sweep_domain::entities::backup::{BackupMode, BackupRecord, BackupTarget, BackupTargetConfig};
@@ -40,8 +40,30 @@ pub fn save_targets(path: Option<&Path>, targets: &[BackupTargetConfig]) {
         return;
     };
     if let Ok(json) = serde_json::to_vec_pretty(targets) {
-        let _ = crate::fs_util::write_atomic(p, &json);
+        let _ = crate::fs_util::write_private(p, &json);
     }
+}
+
+/// Moves the passwords in `targets` to `store`, which says whether it took one. The others stay.
+pub fn move_secrets(targets: &mut [BackupTargetConfig], store: impl Fn(Uuid, &str) -> bool) {
+    for cfg in targets {
+        if let Some(secret) = cfg.target.secret_mut()
+            && !secret.is_empty()
+            && store(cfg.id, secret)
+        {
+            secret.clear();
+        }
+    }
+}
+
+/// `cfg` with its password read back from the system's store.
+pub fn with_secret(mut cfg: BackupTargetConfig) -> Result<BackupTargetConfig, String> {
+    if let Some(secret) = cfg.target.secret_mut()
+        && secret.is_empty()
+    {
+        *secret = crate::secrets::load(cfg.id)?.unwrap_or_default();
+    }
+    Ok(cfg)
 }
 
 pub fn load_backup_history(path: Option<&Path>) -> Vec<BackupRecord> {
@@ -104,14 +126,10 @@ pub fn test_target(target: &BackupTarget) -> Result<String, String> {
                 &now,
             )?;
             let mut cmd = Command::new("curl");
-            cmd.args(["-sS", "-o", null_device(), "-w", "%{http_code}", "--head"]);
-            for (k, v) in auth {
-                cmd.args(["-H", &format!("{k}: {v}")]);
-            }
+            cmd.args(["-sS", "--max-time", "30", "--head"]);
+            cmd.args(["-o", null_device(), "-w", "%{http_code}"]);
             cmd.arg(&url);
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to run curl: {e}"))?;
+            let out = run_curl(cmd, &header_lines(&auth))?;
             let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if matches!(code.as_str(), "200" | "204" | "403" | "404") && out.status.success() {
                 Ok(format!("Reachable (HTTP {code})"))
@@ -131,13 +149,8 @@ pub fn test_target(target: &BackupTarget) -> Result<String, String> {
             }
             let mut cmd = Command::new("curl");
             cmd.args(["-fsSL", "--max-time", "10", "-X", "OPTIONS"]);
-            if !username.is_empty() {
-                cmd.args(["-u", &format!("{username}:{password}")]);
-            }
             cmd.arg(url.trim());
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to run curl: {e}"))?;
+            let out = run_curl(cmd, &user_line(username, password))?;
             if out.status.success() {
                 Ok(format!("WebDAV ready ({url})"))
             } else {
@@ -207,30 +220,33 @@ pub async fn run_backup(
         .map_or_else(|| "backup".into(), |n| n.to_string_lossy().into_owned());
     let need_archive = compress || (!cfg.target.is_local() && source.is_dir());
 
-    let (upload_path, temp_archive, object_name) = if need_archive {
-        let archive_name = format!("{orig_name}.tar.gz");
-        let tmp = std::env::temp_dir().join(format!("eay-sweep-{}-{archive_name}", Uuid::new_v4()));
-        create_tar_gz(source, &tmp)?;
-        (tmp.clone(), Some(tmp), archive_name)
+    // Removed when this returns, also after an error.
+    let mut archive = None;
+    let (upload_path, mut object_name) = if need_archive {
+        let name = format!("{orig_name}.tar.gz");
+        let tmp = std::env::temp_dir().join(format!("eay-sweep-{}-{name}", Uuid::new_v4()));
+        let tmp = &archive.insert(TempPath(tmp)).0;
+        create_tar_gz(source, tmp)?;
+        (tmp.clone(), name)
     } else {
-        (source.to_path_buf(), None, orig_name.clone())
+        (source.to_path_buf(), orig_name)
     };
-
-    let bytes = entry_size(&upload_path);
-    let blake3 = if upload_path.is_file() {
-        blake3_file(&upload_path)?
-    } else {
-        blake3_dir_manifest(&upload_path)?
-    };
-
-    let upload_res = upload_to_target(&cfg.target, &upload_path, &object_name);
-
-    // Always clean up temporary archive if we made one.
-    if let Some(tmp) = temp_archive {
-        let _ = fs::remove_file(tmp);
+    if !cfg.target.is_local() {
+        // A cloud target replaces a file of the same name without asking.
+        let id = Uuid::new_v4().simple().to_string();
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+        object_name = format!("{stamp}-{}-{object_name}", &id[..8]);
     }
 
-    let remote_location = upload_res?;
+    let bytes = entry_size(&upload_path);
+    let blake3 = content_hash(&upload_path)?;
+    let remote_location = upload_to_target(
+        &cfg.target,
+        &upload_path,
+        &object_name,
+        &blake3,
+        mode == BackupMode::Offload,
+    )?;
 
     // Strict verify-before-trash: only move local source to Trash after upload succeeded.
     let mut offloaded = false;
@@ -268,47 +284,99 @@ pub async fn run_backup(
     })
 }
 
-/// Restores a local/external backup record back to its original path without overwriting.
-pub fn restore_local_backup(record: &BackupRecord) -> Result<PathBuf, String> {
-    if !record.can_restore_local {
-        return Err("One-click restore is only supported for local/external drive targets.".into());
+/// The target to restore `record` from: the one it was saved to, or one added again since.
+pub fn target_of<'a>(
+    record: &BackupRecord,
+    targets: &'a [BackupTargetConfig],
+) -> Option<&'a BackupTargetConfig> {
+    let holds = |t: &BackupTarget| {
+        let base = match t {
+            BackupTarget::LocalFolder { .. } => return false,
+            BackupTarget::S3Compatible {
+                endpoint, bucket, ..
+            } => format!("{}/", s3_object_url(endpoint, bucket, "", "")),
+            BackupTarget::WebDav { url, .. } => format!("{}/", url.trim_end_matches('/')),
+            BackupTarget::Rclone { remote, .. } => format!("{}:", remote.trim_end_matches(':')),
+        };
+        record.remote_location.starts_with(&base)
+    };
+    targets
+        .iter()
+        .find(|t| t.id == record.target_id)
+        .or_else(|| targets.iter().find(|t| holds(&t.target)))
+}
+
+/// Puts a backup back at its original path, downloading it from `target` if it is not on this
+/// computer. Never overwrites, and leaves nothing behind when it fails.
+pub fn restore_backup(
+    record: &BackupRecord,
+    target: Option<&BackupTarget>,
+) -> Result<PathBuf, String> {
+    let dest = &record.source_path;
+    SafetyGuard::validate_path(dest).map_err(|e| e.to_string())?;
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Err(format!("Cannot restore to {}", dest.display()));
+    };
+    let taken = || {
+        fs::symlink_metadata(dest).is_ok().then(|| {
+            format!(
+                "Original path already exists (never overwriting): {}",
+                dest.display()
+            )
+        })
+    };
+    if let Some(e) = taken() {
+        return Err(e);
     }
-    let backup_path = Path::new(&record.remote_location);
-    if !backup_path.exists() {
-        return Err(format!("Backup file missing: {}", backup_path.display()));
+
+    // Next to the destination, so that the last step is a rename.
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let staging = TempPath(parent.join(format!(".eay-sweep-restore-{}", Uuid::new_v4())));
+    let unpacked = staging.0.join("out");
+    fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+
+    let backup = if record.can_restore_local {
+        PathBuf::from(&record.remote_location)
+    } else {
+        let target = target.ok_or_else(|| {
+            format!(
+                "The target {} was removed. Add it again to restore from it.",
+                record.target_name
+            )
+        })?;
+        let file = staging.0.join("download");
+        download_from_target(target, &record.remote_location, &file)?;
+        file
+    };
+    if !backup.exists() {
+        return Err(format!("Backup file missing: {}", backup.display()));
     }
-    SafetyGuard::validate_path(&record.source_path).map_err(|e| e.to_string())?;
-    if record.source_path.exists() {
-        return Err(format!(
-            "Original path already exists (never overwriting): {}",
-            record.source_path.display()
-        ));
+    if backup.is_file() && blake3_file(&backup)? != record.blake3 {
+        return Err(
+            "The backup is damaged, or a later backup replaced it. Nothing was restored.".into(),
+        );
     }
+
+    let item = unpacked.join(name);
     if record.compressed {
-        let parent = record
-            .source_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let status = Command::new("tar")
-            .args(["-xzf"])
-            .arg(backup_path)
+            .arg("-xzf")
+            .arg(&backup)
             .arg("-C")
-            .arg(parent)
+            .arg(&unpacked)
             .status()
             .map_err(|e| format!("Failed to extract archive: {e}"))?;
         if !status.success() {
             return Err("Archive extraction failed.".into());
         }
-    } else if backup_path.is_dir() {
-        copy_dir_recursive(backup_path, &record.source_path)?;
     } else {
-        if let Some(parent) = record.source_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::copy(backup_path, &record.source_path).map_err(|e| e.to_string())?;
+        copy_verified(&backup, &item, &content_hash(&backup)?)?;
     }
-    Ok(record.source_path.clone())
+    if let Some(e) = taken() {
+        return Err(e);
+    }
+    fs::rename(&item, dest).map_err(|e| format!("Could not restore {}: {e}", dest.display()))?;
+    Ok(dest.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +387,8 @@ fn upload_to_target(
     target: &BackupTarget,
     upload_path: &Path,
     object_name: &str,
+    hash: &str,
+    must_verify: bool,
 ) -> Result<String, String> {
     match target {
         BackupTarget::LocalFolder { path } => {
@@ -326,25 +396,7 @@ fn upload_to_target(
                 return Err(format!("Backup folder does not exist: {}", path.display()));
             }
             let dest = unique_dest_path(&path.join(object_name));
-            if upload_path.is_dir() {
-                copy_dir_recursive(upload_path, &dest)?;
-                let src_size = entry_size(upload_path);
-                let dst_size = entry_size(&dest);
-                if src_size != dst_size {
-                    let _ = fs::remove_dir_all(&dest);
-                    return Err(format!(
-                        "Verification failed: copied {dst_size} bytes, expected {src_size}"
-                    ));
-                }
-            } else {
-                fs::copy(upload_path, &dest).map_err(|e| e.to_string())?;
-                let src_hash = blake3_file(upload_path)?;
-                let dst_hash = blake3_file(&dest)?;
-                if src_hash != dst_hash {
-                    let _ = fs::remove_file(&dest);
-                    return Err("Verification failed: BLAKE3 checksum mismatch".into());
-                }
-            }
+            copy_verified(upload_path, &dest, hash)?;
             Ok(dest.display().to_string())
         }
         BackupTarget::S3Compatible {
@@ -368,20 +420,19 @@ fn upload_to_target(
                 &now,
             )?;
             let mut cmd = Command::new("curl");
-            cmd.args(["-fsSL", "--max-time", "600", "-X", "PUT", "-T"]);
-            cmd.arg(upload_path);
-            for (k, v) in auth {
-                cmd.args(["-H", &format!("{k}: {v}")]);
-            }
-            cmd.arg(&url);
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to run curl for S3 upload: {e}"))?;
+            cmd.args(TRANSFER).args(["-X", "PUT", "-T"]);
+            cmd.arg(upload_path).arg(&url);
+            // The server checks the content against the signed `x-amz-content-sha256`.
+            let out = run_curl(cmd, &header_lines(&auth))?;
             if !out.status.success() {
-                return Err(format!(
-                    "S3 upload failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
+                // shortcut: one request per file, which AWS and R2 only take up to 5 GB; use
+                // multipart uploads when bigger backups to S3 are needed.
+                let hint = if entry_size(upload_path) > 5_000_000_000 {
+                    " (many S3 services take at most 5 GB per file; rclone has no such limit)"
+                } else {
+                    ""
+                };
+                return Err(format!("S3 upload failed: {}{hint}", stderr_of(&out)));
             }
             Ok(url)
         }
@@ -390,22 +441,39 @@ fn upload_to_target(
             username,
             password,
         } => {
-            let full_url = format!("{}/{}", url.trim_end_matches('/'), object_name);
+            let full_url = format!(
+                "{}/{}",
+                url.trim_end_matches('/'),
+                encode_uri_segment(object_name)
+            );
+            let login = user_line(username, password);
             let mut cmd = Command::new("curl");
-            cmd.args(["-fsSL", "--max-time", "600", "-X", "PUT", "-T"]);
-            cmd.arg(upload_path);
-            if !username.is_empty() {
-                cmd.args(["-u", &format!("{username}:{password}")]);
-            }
-            cmd.arg(&full_url);
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to run curl for WebDAV upload: {e}"))?;
+            cmd.args(TRANSFER).args(["-X", "PUT", "-T"]);
+            cmd.arg(upload_path).arg(&full_url);
+            let out = run_curl(cmd, &login)?;
             if !out.status.success() {
-                return Err(format!(
-                    "WebDAV upload failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
+                return Err(format!("WebDAV upload failed: {}", stderr_of(&out)));
+            }
+            // WebDAV has no checksums, so compare the size the server ended up with.
+            let mut cmd = Command::new("curl");
+            cmd.args(["-fsSL", "--max-time", "60", "--head"])
+                .arg(&full_url);
+            let out = run_curl(cmd, &login)?;
+            let expected = entry_size(upload_path);
+            match content_length(&String::from_utf8_lossy(&out.stdout)) {
+                Some(n) if out.status.success() && n != expected => {
+                    return Err(format!(
+                        "Verification failed: the server has {n} bytes, expected {expected}"
+                    ));
+                }
+                Some(_) if out.status.success() => {}
+                _ if must_verify => {
+                    return Err(format!(
+                        "Uploaded to {full_url}, but the server does not tell its size. \
+                         The original was not moved to the Trash."
+                    ));
+                }
+                _ => {}
             }
             Ok(full_url)
         }
@@ -424,13 +492,133 @@ fn upload_to_target(
                 .output()
                 .map_err(|_| "rclone is not installed on this machine.".to_string())?;
             if !out.status.success() {
-                return Err(format!(
-                    "rclone upload failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
+                return Err(format!("rclone upload failed: {}", stderr_of(&out)));
             }
             Ok(remote_dest)
         }
+    }
+}
+
+fn download_from_target(target: &BackupTarget, location: &str, file: &Path) -> Result<(), String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(TRANSFER).arg("-o").arg(file).arg(location);
+    let out = match target {
+        BackupTarget::LocalFolder { .. } => return Err("This backup is not in a folder.".into()),
+        BackupTarget::S3Compatible {
+            region,
+            access_key,
+            secret_key,
+            ..
+        } => {
+            let auth = sign_s3_headers(
+                "GET",
+                location,
+                region,
+                access_key,
+                secret_key,
+                "UNSIGNED-PAYLOAD",
+                &Utc::now(),
+            )?;
+            run_curl(cmd, &header_lines(&auth))?
+        }
+        BackupTarget::WebDav {
+            username, password, ..
+        } => run_curl(cmd, &user_line(username, password))?,
+        BackupTarget::Rclone { .. } => Command::new("rclone")
+            .arg("copyto")
+            .arg(location)
+            .arg(file)
+            .output()
+            .map_err(|_| "rclone is not installed on this machine.".to_string())?,
+    };
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("Download failed: {}", stderr_of(&out)))
+    }
+}
+
+/// A transfer may take as long as it needs, but not stand still for five minutes.
+const TRANSFER: [&str; 7] = [
+    "-fsSL",
+    "--connect-timeout",
+    "30",
+    "--speed-limit",
+    "1",
+    "--speed-time",
+    "300",
+];
+
+/// Runs curl with `config` on its input, because other programs can read its arguments.
+fn run_curl(mut cmd: Command, config: &str) -> Result<Output, String> {
+    let mut run = || {
+        // `-g`: brackets in a file name are not a pattern.
+        let mut child = cmd
+            .args(["-g", "-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(config.as_bytes())?;
+        }
+        child.wait_with_output()
+    };
+    run().map_err(|e: std::io::Error| format!("Failed to run curl: {e}"))
+}
+
+fn header_lines(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .map(|(k, v)| config_line("header", &format!("{k}: {v}")))
+        .collect()
+}
+
+fn user_line(username: &str, password: &str) -> String {
+    if username.is_empty() {
+        String::new()
+    } else {
+        config_line("user", &format!("{username}:{password}"))
+    }
+}
+
+fn config_line(option: &str, value: &str) -> String {
+    let value = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!("{option} = \"{value}\"\n")
+}
+
+/// The size in the last answer of `curl --head`, which also prints the redirects before it.
+fn content_length(head: &str) -> Option<u64> {
+    let answer = head.trim_end().rsplit("\r\n\r\n").next()?;
+    answer.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())?
+    })
+}
+
+fn stderr_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).trim().to_string()
+}
+
+/// Deleted when it goes out of scope.
+struct TempPath(PathBuf);
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = remove_path(&self.0);
+    }
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
@@ -448,6 +636,7 @@ fn create_tar_gz(source: &Path, archive_path: &Path) -> Result<(), String> {
         .arg(archive_path)
         .arg("-C")
         .arg(parent)
+        .arg("--")
         .arg(name)
         .status()
         .map_err(|e| format!("Failed to create archive with tar: {e}"))?;
@@ -482,24 +671,54 @@ fn unique_dest_path(base: &Path) -> PathBuf {
         .expect("unbounded range always yields a free name")
 }
 
+/// Copies a file or folder to `dst`, a new path, and compares it to `hash`, the content of `src`.
+fn copy_verified(src: &Path, dst: &Path, hash: &str) -> Result<(), String> {
+    let copy = || {
+        if src.is_dir() {
+            copy_dir_recursive(src, dst)?;
+        } else {
+            fs::copy(src, dst).map_err(|e| e.to_string())?;
+        }
+        if content_hash(dst)? == hash {
+            Ok(())
+        } else {
+            Err("Verification failed: BLAKE3 checksum mismatch".to_string())
+        }
+    };
+    copy().inspect_err(|_| drop(remove_path(dst)))
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
         if kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
+            copy_link(&from, &to).map_err(|e| {
+                format!(
+                    "Can't keep the link {} on this drive ({e}). Turn on Compress to back it up.",
+                    from.display()
+                )
+            })?;
+        } else if kind.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else if kind.is_file() {
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+            fs::copy(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+#[cfg(not(unix))]
+fn copy_link(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 fn entry_size(path: &Path) -> u64 {
@@ -539,32 +758,49 @@ fn blake3_file(path: &Path) -> Result<String, String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn blake3_dir_manifest(dir: &Path) -> Result<String, String> {
+/// BLAKE3 of a file, or of the names, links and contents of everything in a folder.
+fn content_hash(path: &Path) -> Result<String, String> {
+    if !path.is_dir() {
+        return blake3_file(path);
+    }
     let mut hasher = blake3::Hasher::new();
-    hash_dir_into(dir, dir, &mut hasher);
+    hash_dir_into(path, path, &mut hasher)?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn hash_dir_into(root: &Path, dir: &Path, hasher: &mut blake3::Hasher) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = rd.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
+fn hash_dir_into(root: &Path, dir: &Path, hasher: &mut blake3::Hasher) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut entries = fs::read_dir(dir)
+        .and_then(|rd| rd.collect::<Result<Vec<_>, _>>())
+        .map_err(err)?;
+    entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let p = entry.path();
-        if let Ok(rel) = p.strip_prefix(root) {
-            hasher.update(rel.to_string_lossy().as_bytes());
+        let name = p.strip_prefix(root).unwrap_or(&p).as_os_str();
+        let kind = entry.file_type().map_err(err)?;
+        let (tag, content) = if kind.is_symlink() {
+            let to = fs::read_link(&p).map_err(err)?;
+            ("link", to.to_string_lossy().into_owned())
+        } else if kind.is_dir() {
+            ("dir", String::new())
+        } else if kind.is_file() {
+            (
+                "file",
+                blake3_file(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+            )
+        } else {
+            continue; // Sockets and pipes are not copied either.
+        };
+        // The lengths keep `ab` + `c` apart from `a` + `bc`.
+        for part in [tag.as_bytes(), name.as_encoded_bytes(), content.as_bytes()] {
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part);
         }
-        if let Ok(kind) = entry.file_type() {
-            if kind.is_dir() {
-                hash_dir_into(root, &p, hasher);
-            } else if kind.is_file() {
-                let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                hasher.update(&len.to_le_bytes());
-            }
+        if kind.is_dir() {
+            hash_dir_into(root, &p, hasher)?;
         }
     }
+    Ok(())
 }
 
 fn null_device() -> &'static str {
@@ -582,8 +818,10 @@ pub fn s3_object_url(endpoint: &str, bucket: &str, prefix: &str, object_name: &s
     let o = object_name.trim().trim_start_matches('/');
     let mut url = format!("{base}/{b}");
     if !p.is_empty() {
-        url.push('/');
-        url.push_str(p);
+        for part in p.split('/') {
+            url.push('/');
+            url.push_str(&encode_uri_segment(part));
+        }
     }
     if !o.is_empty() {
         url.push('/');
@@ -911,11 +1149,11 @@ mod tests {
         assert!(!rec.offloaded);
 
         // Must refuse to overwrite existing original path.
-        assert!(restore_local_backup(&rec).is_err());
+        assert!(restore_backup(&rec, None).is_err());
 
         // Removing original lets restore succeed cleanly.
         fs::remove_file(&src).unwrap();
-        restore_local_backup(&rec).unwrap();
+        restore_backup(&rec, None).unwrap();
         assert_eq!(fs::read(&src).unwrap(), b"hello cloud backup");
 
         let _ = fs::remove_dir_all(&base);
@@ -965,5 +1203,236 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         assert!(res.is_err());
         assert_eq!(still_there.as_deref(), Some(&b"precious"[..]));
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../target/sweep-backup-{}", Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// `<parent>/my photos` with one file in a subfolder.
+        fn photos(&self, parent: &str, content: &str) -> PathBuf {
+            let dir = self.0.join(parent).join("my photos");
+            fs::create_dir_all(dir.join("2026")).unwrap();
+            fs::write(dir.join("2026/a [1].txt"), content).unwrap();
+            dir
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn back_up(
+        cfg: &BackupTargetConfig,
+        src: &Path,
+        mode: BackupMode,
+    ) -> Result<BackupRecord, String> {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(run_backup(cfg, src, mode, false, &Exclusions::default()))
+    }
+
+    fn config(target: BackupTarget) -> BackupTargetConfig {
+        BackupTargetConfig {
+            id: Uuid::new_v4(),
+            name: "Test".into(),
+            target,
+        }
+    }
+
+    /// Backs up two folders of the same name and gets both back.
+    fn same_names_survive(cfg: &BackupTargetConfig) {
+        let f = Folder::new();
+        let (one, two) = (f.photos("one", "first"), f.photos("two", "second"));
+        let records = [&one, &two].map(|src| back_up(cfg, src, BackupMode::Copy).unwrap());
+        fs::remove_dir_all(&one).unwrap();
+        fs::remove_dir_all(&two).unwrap();
+        for rec in &records {
+            restore_backup(rec, Some(&cfg.target)).unwrap();
+            assert!(
+                restore_backup(rec, Some(&cfg.target)).is_err(),
+                "never overwrites"
+            );
+        }
+        for (dir, content) in [(&one, "first"), (&two, "second")] {
+            assert_eq!(
+                fs::read_to_string(dir.join("2026/a [1].txt")).unwrap(),
+                content
+            );
+            let around = fs::read_dir(dir.parent().unwrap()).unwrap().count();
+            assert_eq!(around, 1, "nothing left behind");
+        }
+    }
+
+    /// A server that keeps what is sent with PUT, for those who know the password.
+    fn server(tells_size: bool) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut files = std::collections::HashMap::new();
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let (mut head, mut line) = (String::new(), String::new());
+                while stream.read_line(&mut line).unwrap() > 2 {
+                    head.push_str(&std::mem::take(&mut line));
+                }
+                let mut words = head.split(' ');
+                let (method, path) = (words.next().unwrap(), words.next().unwrap().to_string());
+                // `me:p"w\d` for WebDAV.
+                let known =
+                    head.contains("Basic bWU6cCJ3XGQ=") || head.contains("AWS4-HMAC-SHA256");
+                let mut body = Vec::new();
+                let mut status = if known { "200 OK" } else { "401 Unauthorized" };
+                if method == "PUT" {
+                    body.resize(content_length(&head).unwrap() as usize, 0);
+                    stream.read_exact(&mut body).unwrap();
+                    files.insert(path, std::mem::take(&mut body));
+                } else if let Some(file) = files.get(&path) {
+                    body.clone_from(file);
+                } else {
+                    status = "404 Not Found";
+                }
+                let mut answer = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+                if tells_size || method != "HEAD" {
+                    answer.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                }
+                let mut answer = (answer + "\r\n").into_bytes();
+                if method != "HEAD" {
+                    answer.extend(body);
+                }
+                stream.get_mut().write_all(&answer).unwrap();
+            }
+        });
+        url
+    }
+
+    fn dav(url: String) -> BackupTargetConfig {
+        config(BackupTarget::WebDav {
+            url,
+            username: "me".into(),
+            password: "p\"w\\d".into(),
+        })
+    }
+
+    #[test]
+    fn cloud_backups_of_the_same_name_do_not_replace_each_other() {
+        same_names_survive(&dav(server(true)));
+        same_names_survive(&config(BackupTarget::S3Compatible {
+            endpoint: server(true),
+            region: "auto".into(),
+            bucket: "sweep".into(),
+            prefix: "my mac/daily".into(),
+            access_key: "AK".into(),
+            secret_key: "SK".into(),
+        }));
+    }
+
+    #[test]
+    fn offload_keeps_the_original_when_the_size_is_unknown() {
+        let f = Folder::new();
+        let src = f.photos("one", "precious");
+        let cfg = dav(server(false));
+        assert!(back_up(&cfg, &src, BackupMode::Copy).is_ok());
+        assert!(back_up(&cfg, &src, BackupMode::Offload).is_err());
+        assert!(src.is_dir());
+    }
+
+    #[test]
+    fn a_damaged_or_orphaned_backup_is_not_restored() {
+        let f = Folder::new();
+        let src = f.photos("one", "first");
+        let mut cfg = dav(server(true));
+        let mut rec = back_up(&cfg, &src, BackupMode::Copy).unwrap();
+        fs::remove_dir_all(&src).unwrap();
+        assert!(restore_backup(&rec, None).is_err());
+        // A target that was removed and added again has another id.
+        cfg.id = Uuid::new_v4();
+        assert_eq!(target_of(&rec, std::slice::from_ref(&cfg)), Some(&cfg));
+        rec.blake3 = "0".repeat(64);
+        assert!(restore_backup(&rec, Some(&cfg.target)).is_err());
+        assert!(!src.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn folder_copies_keep_links_and_are_compared_by_content() {
+        let f = Folder::new();
+        let src = f.photos("one", "first");
+        std::os::unix::fs::symlink("2026", src.join("latest")).unwrap();
+        let hash = content_hash(&src).unwrap();
+        let copy = f.0.join("copy");
+        copy_verified(&src, &copy, &hash).unwrap();
+        assert_eq!(
+            fs::read_link(copy.join("latest")).unwrap(),
+            Path::new("2026")
+        );
+        // The same size and name, but not the same file.
+        fs::write(copy.join("2026/a [1].txt"), "FIRST").unwrap();
+        assert_ne!(content_hash(&copy).unwrap(), hash);
+        let bad = f.0.join("bad");
+        assert!(copy_verified(&copy, &bad, &hash).is_err());
+        assert!(!bad.exists(), "a bad copy is removed");
+    }
+
+    #[test]
+    fn passwords_leave_the_file_only_when_they_are_stored() {
+        let f = Folder::new();
+        let file = f.0.join("targets.json");
+        let mut targets = [dav("http://a".into()), dav("http://b".into())];
+        let stored = targets[0].id;
+        move_secrets(&mut targets, |id, secret| {
+            id == stored && secret == "p\"w\\d"
+        });
+        save_targets(Some(&file), &targets);
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("p\\\"w").count(), 1);
+        assert_eq!(load_targets(Some(&file)), targets);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes to the keychain of the user"]
+    fn a_password_is_stored_read_and_deleted() {
+        let id = Uuid::new_v4();
+        assert_eq!(crate::secrets::load(id), Ok(None));
+        assert!(crate::secrets::save(id, "p\"w"));
+        assert_eq!(crate::secrets::load(id), Ok(Some("p\"w".into())));
+        crate::secrets::delete(id);
+        assert_eq!(crate::secrets::load(id), Ok(None));
+    }
+
+    /// `SWEEP_DAV=http://…` for WebDAV with the login above, `SWEEP_S3=http://…` for a bucket
+    /// `sweep` with the keys `AK` and `SK`.
+    #[test]
+    #[ignore = "needs a server"]
+    fn real_servers_keep_backups_of_the_same_name() {
+        if let Ok(url) = std::env::var("SWEEP_DAV") {
+            same_names_survive(&dav(url));
+        }
+        if let Ok(endpoint) = std::env::var("SWEEP_S3") {
+            same_names_survive(&config(BackupTarget::S3Compatible {
+                endpoint,
+                region: String::new(),
+                bucket: "sweep".into(),
+                prefix: "my mac/daily".into(),
+                access_key: "AK".into(),
+                secret_key: "SK".into(),
+            }));
+        }
     }
 }

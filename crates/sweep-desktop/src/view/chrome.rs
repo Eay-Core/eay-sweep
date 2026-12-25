@@ -159,7 +159,7 @@ pub(super) fn sidebar(
         .shape(ImageShape::Rounded)
         .bordered(false)
         .build(arena, t);
-    ui!(arena, t =>
+    let sidebar = ui!(arena, t =>
         Sidebar(
             groups,
             id: 0x5357_4545_5001,
@@ -176,7 +176,20 @@ pub(super) fn sidebar(
             ]),
             footer: footer_node,
         )
-    )
+    );
+    // The menu is between the header and the footer. eayui 0.25 cuts it off in a low window.
+    let mut parts = std::mem::take(&mut arena.nodes[sidebar].children);
+    let menu = parts[1];
+    parts[1] = thin_scrollbar(arena, menu, SCROLL_SIDEBAR);
+    // The scrollbar goes in the padding of the sidebar, beside the entries.
+    let gutter = t.space.sm - 2.0;
+    arena.nodes[parts[1]].style.margin.right = -gutter;
+    arena.nodes[menu].style.padding.right += gutter;
+    // A new node, because layout needs children to be older than their parent.
+    let rail = div().children(parts).build(arena);
+    arena.nodes[rail].style = arena.nodes[sidebar].style.clone();
+    arena.nodes[rail].accessible = arena.nodes[sidebar].accessible.take();
+    rail
 }
 
 pub(super) fn navbar(
@@ -192,18 +205,11 @@ pub(super) fn navbar(
         .iter()
         .rev()
         .enumerate()
-        // The bar has one line: of a deep path, show the drive and the last two folders.
-        .filter(|(i, _)| *i == 0 || *i + 3 > last)
         .map(|(i, p)| {
-            let label = if last > 3 && i + 2 == last {
-                "…".to_string()
-            } else {
-                root_label(p)
-            };
             if i == last {
-                BreadcrumbItem::current(label)
+                BreadcrumbItem::current(root_label(p))
             } else {
-                BreadcrumbItem::link(label, msg(ACT_CRUMB_BASE + i as u64))
+                BreadcrumbItem::link(root_label(p), msg(ACT_CRUMB_BASE + i as u64))
             }
         })
         .collect();
@@ -227,8 +233,9 @@ pub(super) fn navbar(
                 ])
             )
         }
+        // No spinner: it would redraw the whole window 60 times a second.
         RootState::Cleaning { .. } => ui!(arena, t =>
-            Button("Cleaning…", variant: ButtonVariant::Primary, size: ControlSize::Sm, loading: true, disabled: true)
+            Button("Cleaning…", variant: ButtonVariant::Primary, size: ControlSize::Sm, disabled: true)
         ),
         _ => {
             let (label, scanned) = match state {
@@ -265,12 +272,16 @@ pub(super) fn navbar(
     // A pulsing dot would redraw the whole window 60 times a second.
     .pulse(false)
     .build(arena, t);
-    let palette_btn = Button::new("Commands")
-        .variant(ButtonVariant::Outline)
-        .size(ControlSize::Sm)
-        .leading_icon(IconKind::Search)
-        .on_click(msg(ACT_PALETTE_OPEN))
-        .build(arena, t);
+    let palette_btn = Button::new(if cfg!(target_os = "macos") {
+        "Search ⌘K"
+    } else {
+        "Search Ctrl+K"
+    })
+    .variant(ButtonVariant::Outline)
+    .size(ControlSize::Sm)
+    .leading_icon(IconKind::Search)
+    .on_click(msg(ACT_PALETTE_OPEN))
+    .build(arena, t);
     let toggle_icon = if app.sidebar_collapsed {
         IconKind::PanelLeft
     } else {
@@ -307,7 +318,7 @@ pub(super) fn navbar(
         )
     );
     let divider = ui!(arena, t => Container(w: 1.0, h: 18.0, bg: c.border));
-    let bar = ui!(arena, t =>
+    ui!(arena, t =>
         Container(
             w_full,
             h: 52.0,
@@ -319,7 +330,7 @@ pub(super) fn navbar(
                 Row(min_w: 0.0, grow: 1.0, gap: t.space.sm, items_center, clip, children: [
                     sidebar_btn,
                     divider,
-                    Breadcrumb(crumbs, separator: "›"),
+                    Container(grow: 1.0, min_w: 0.0, child: Breadcrumb(crumbs, separator: "›", one_line)),
                 ]),
                 Row(gap: t.space.sm, items_center, children: [
                     palette_btn,
@@ -330,8 +341,5 @@ pub(super) fn navbar(
                 ]),
             ])
         )
-    );
-    ui!(arena, t =>
-        Container(w_full, pt: t.space.sm, pr: t.space.sm, child: bar)
     )
 }

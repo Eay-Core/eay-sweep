@@ -1,4 +1,5 @@
 mod apps;
+pub mod backdrop;
 pub mod backup;
 mod chrome;
 mod clutter;
@@ -19,6 +20,7 @@ mod overview_stats;
 mod palette;
 mod prefs;
 mod repos;
+mod ring;
 mod rules;
 mod system;
 mod trash;
@@ -30,57 +32,108 @@ pub use palette::palette_resolved_action;
 use crate::worker::RootState;
 use crate::*;
 use eayui_components::{
-    AlertBanner, AlertDialog, Badge, BadgeTone, BorderBeam, Breadcrumb, BreadcrumbItem, Button,
-    ButtonVariant, CommandItem, ControlSize, Icon, IconKind, Image, ImageShape, LoadingDots,
-    PulseRings, RollingNumber, Sidebar, SidebarGroup, SidebarItem, Status, StatusKind, TextInput,
-    filter_commands, ui,
+    AlertBanner, AlertDialog, Badge, BadgeTone, Breadcrumb, BreadcrumbItem, Button, ButtonVariant,
+    CommandItem, ControlSize, Icon, IconKind, Image, ImageShape, Sidebar, SidebarGroup,
+    SidebarItem, Status, StatusKind, TextInput, filter_commands, ui,
 };
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../../../assets/eay-sweep-mark-256.png");
-use eayui_core::{EayTheme, FontWeight, Gradient, NodeId, Shortcut, UiArena, div};
+use eayui_core::{
+    AccessRole, BoxDecoration, DecorateNode, EayTheme, FontWeight, NodeId, Rgba, Shortcut, UiArena,
+    div,
+};
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
 const SCROLL_PAGE: u64 = 1;
+const SCROLL_SIDEBAR: u64 = 0x5357_4545_5003;
 const SIDEBAR_W: f32 = 232.0;
+/// Track key of the page header, which is as wide as the page.
+const PAGE_WIDTH: u64 = 0x5357_4545_5002;
+
+/// Width of the page body, whatever the sidebar and window do. Estimated in the first frame.
+fn page_width(arena: &mut UiArena, t: &EayTheme) -> f32 {
+    arena
+        .watched_width(PAGE_WIDTH)
+        .unwrap_or(arena.viewport_width - SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg)
+}
+
+/// Makes `node` scroll in the room it gets in a column. Its scrollbar is a thin line, and has its
+/// full width while the pointer is on it.
+/// shortcut: eayui 0.25 has no style for scrollbars, so an edge cuts most of it off. Use the style
+/// when there is one.
+fn thin_scrollbar(arena: &mut UiArena, node: NodeId, id: u64) -> NodeId {
+    /// How much of the 8 px that eayui draws the scrollbar in is cut off.
+    const CUT: f32 = 6.0;
+    let used = [arena.hovered_scrollbar, arena.active_scrollbar].contains(&Some(id));
+    let cut = arena
+        .animate_spring(id ^ 0x5342_0000_0000, if used { 0.0 } else { CUT })
+        .clamp(0.0, CUT);
+    let style = &mut arena.nodes[node].style;
+    style.clip = true;
+    style.scroll_id = Some(id);
+    style.width_full = false;
+    style.position_absolute = true;
+    style.inset = [Some(0.0), Some(-cut), Some(0.0), Some(0.0)];
+    // The content stays where it is.
+    style.padding.right += cut;
+    div()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip()
+        .child(node)
+        .build(arena)
+}
 
 /// Dashboard shell: sidebar navigation, navbar (breadcrumb + scan), scrolling page body.
 pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let c = &t.colors;
     arena.on_shortcut(Shortcut::primary('k'), msg(ACT_PALETTE_TOGGLE));
+    arena.on_shortcut(Shortcut::primary('r'), msg(ACT_SCAN));
+    arena.on_shortcut(Shortcut::primary('o'), msg(ACT_PICK_FOLDER));
     let state = app.worker.state(&app.root);
     let running = app.worker.running();
     let report = match &state {
         RootState::Ready { report, .. } => Some(&**report),
         _ => None,
     };
-    let sidebar = sidebar(app, &running, report, arena, t);
-    let navbar = navbar(app, &state, arena, t);
+    // Dialogs, the search and toasts below are built with `t`: they float over text.
+    let page = backdrop::page_theme(&app.prefs, app.dark_mode, arena.reduced_transparency, t);
+    let mut sidebar = sidebar(app, &running, report, arena, &page);
+    let mut navbar = navbar(app, &state, arena, &page);
+    if app.prefs.glass {
+        let glass =
+            BoxDecoration::new().liquid_glass(backdrop::glass(&app.prefs, app.dark_mode, t));
+        sidebar = sidebar.decorate(arena, glass.clone());
+        navbar = navbar.decorate(arena, glass);
+    }
+    let navbar = ui!(arena, t => Container(w_full, pt: t.space.sm, pr: t.space.sm, child: navbar));
     let (title, subtitle) = page_meta(app.page);
     let content = match (app.page, report) {
-        (PAGE_DUPLICATES, _) => dupes::view(app, arena, t),
-        (PAGE_HISTORY, _) => history::view(app, arena, t),
-        (PAGE_ORGANIZE, _) => organize::view(app, arena, t),
-        (PAGE_SYSTEM, _) => system::view(app, arena, t),
-        (PAGE_DEV_DEEP, _) => dev_deep::view(app, arena, t),
-        (PAGE_CLUTTER, _) => clutter::view(app, arena, t),
-        (PAGE_REPOS, _) => repos::view(app, arena, t),
-        (PAGE_APPS, _) => apps::view(app, arena, t),
-        (PAGE_RULES, _) => rules::view(app, arena, t),
-        (PAGE_TRASH, _) => trash::view(app, arena, t),
-        (PAGE_EXPLORER, _) => explorer::view(app, arena, t),
-        (PAGE_BACKUP, _) => backup::view(app, arena, t),
-        (PAGE_PREFS, _) => prefs::view(app, arena, t),
-        (PAGE_MAP, Some(r)) => map::view(r, arena, t),
-        (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, t),
-        (PAGE_FILES, Some(r)) => files::view(app, r, arena, t),
-        (_, Some(r)) => overview::view(app, r, arena, t),
-        (_, None) => status_view(app, &state, arena, t),
+        (PAGE_DUPLICATES, _) => dupes::view(app, arena, &page),
+        (PAGE_HISTORY, _) => history::view(app, arena, &page),
+        (PAGE_ORGANIZE, _) => organize::view(app, arena, &page),
+        (PAGE_SYSTEM, _) => system::view(app, arena, &page),
+        (PAGE_DEV_DEEP, _) => dev_deep::view(app, arena, &page),
+        (PAGE_CLUTTER, _) => clutter::view(app, arena, &page),
+        (PAGE_REPOS, _) => repos::view(app, arena, &page),
+        (PAGE_APPS, _) => apps::view(app, arena, &page),
+        (PAGE_RULES, _) => rules::view(app, arena, &page),
+        (PAGE_TRASH, _) => trash::view(app, arena, &page),
+        (PAGE_EXPLORER, _) => explorer::view(app, arena, &page),
+        (PAGE_BACKUP, _) => backup::view(app, arena, &page),
+        (PAGE_PREFS, _) => prefs::view(app, arena, &page),
+        (PAGE_MAP, Some(r)) => map::view(r, arena, &page),
+        (PAGE_JUNK, Some(r)) => junk::view(app, r, arena, &page),
+        (PAGE_FILES, Some(r)) => files::view(app, r, arena, &page),
+        (_, Some(r)) => overview::view(app, r, arena, &page),
+        (_, None) => status_view(app, &state, arena, &page),
     };
-    let update_bar = update_banner(app, arena, t);
-    let content = match (app.page, drives::view(app, arena, t)) {
-        (PAGE_OVERVIEW, Some(d)) => {
+    let update_bar = update_banner(app, arena, &page);
+    let content = match (app.page, drives::view(app, arena, &page)) {
+        // One drive is already in the sidebar and in the header of the report.
+        (PAGE_OVERVIEW, Some(d)) if report.is_none() || app.drives.len() > 1 => {
             ui!(arena, t => Column(w_full, gap: t.space.md, children: [d, content]))
         }
         _ => content,
@@ -132,24 +185,26 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             )
         })
     }).flatten();
-    let app_confirm = app.pending_app_removal().map(|(name, items)| {
-        let total: u64 = items.iter().map(|i| i.bytes).sum();
-        let leftovers = items.len().saturating_sub(1);
-        (
-            format!("Move {name} to Trash?"),
-            format!(
-                "Includes app bundle and {} ({}). Everything goes to Trash and can be restored.",
-                plural(leftovers as u64, "matched leftover"),
-                format_bytes(total)
-            ),
-        )
+    let app_confirm = app.app_to_remove().map(|a| {
+        let mut desc = format!("The app: {}.", format_bytes(a.app_bytes));
+        if !a.leftovers.is_empty() {
+            desc += &format!(
+                " Its settings and data: {} in {}, such as:",
+                format_bytes(a.leftover_bytes()),
+                plural(a.leftovers.len() as u64, "place")
+            );
+        }
+        for l in a.leftovers.iter().take(5) {
+            let name = l.path.file_name().unwrap_or_default().to_string_lossy();
+            desc += &format!("\n{} · {name} · {}", l.kind, format_bytes(l.bytes));
+        }
+        desc += "\nEverything goes to the Trash and can be restored.";
+        (format!("Move {} to Trash?", a.name), desc)
     });
     let sys_kill_confirm = app.sys_kill_confirm.as_ref().map(|(pid, name)| {
         (
             format!("Quit {name}?"),
-            format!(
-                "Sends SIGTERM to PID {pid} so it can shut down cleanly. Unsaved work in that app may be lost."
-            ),
+            format!("Asks process {pid} to close by itself. Unsaved work in that app may be lost."),
         )
     });
     let deep_confirm = app.deep_confirm_open.then(|| {
@@ -168,71 +223,29 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             format_bytes(items.iter().map(|i| i.bytes).sum())
         )
     });
-    let ambient_a = div()
-        .absolute()
-        .inset(Some(-220.0), Some(-160.0), None, None)
-        .w(860.0)
-        .h(860.0)
-        .bg_gradient(Gradient::radial_stops(
-            [0.5, 0.5],
-            0.5,
-            &[
-                c.accent.with_alpha(if app.dark_mode { 0.14 } else { 0.10 }),
-                c.accent.with_alpha(0.0),
-            ],
-        ))
-        .build(arena);
-    let ambient_b = div()
-        .absolute()
-        .inset(None, None, Some(-220.0), Some(80.0))
-        .w(780.0)
-        .h(780.0)
-        .bg_gradient(Gradient::radial_stops(
-            [0.5, 0.5],
-            0.5,
-            &[
-                c.info.with_alpha(if app.dark_mode { 0.12 } else { 0.08 }),
-                c.info.with_alpha(0.0),
-            ],
-        ))
-        .build(arena);
-    let canvas_bg = if app.dark_mode {
-        Gradient::linear(
-            135.0,
-            eayui_core::Rgba::hex(0x0A0B10),
-            eayui_core::Rgba::hex(0x11151E),
-        )
-    } else {
-        Gradient::linear(
-            135.0,
-            eayui_core::Rgba::hex(0xF6F7FB),
-            eayui_core::Rgba::hex(0xECEFF6),
-        )
-    };
-    let canvas_mesh = div()
-        .absolute()
-        .inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .bg_gradient(canvas_bg)
-        .build(arena);
+    let size = (arena.viewport_width, arena.viewport_height);
+    let backdrop = backdrop::window(&app.prefs, app.dark_mode, size, arena, t);
     let toasts = app.toasts.view(arena, t);
-    ui!(arena, t =>
-        Row(w_full, h_full, bg: c.canvas, clip, children: [
-            canvas_mesh,
-            ambient_a,
-            ambient_b,
+    let body = ui!(arena, t =>
+        Column(gap: t.space.lg, p: t.space.lg, children: [
+            Column(w_full, gap: t.space.xs, track_bounds: PAGE_WIDTH, children: [
+                Text(title, size: t.type_scale.title, weight: Bold),
+                Text(subtitle, color: page.colors.text_muted, size: t.type_scale.small),
+            ]),
+            content,
+        ])
+    );
+    let body = thin_scrollbar(arena, body, SCROLL_PAGE);
+    let root = ui!(arena, t =>
+        Row(w_full, h_full, pt: crate::TITLE_BAR, clip, children: [
+            for layer in backdrop { layer }
             // The sidebar is a free-height card; a stretching row makes it fill the window.
             Row(h_full, items_stretch, p: t.space.sm, child: sidebar),
             Column(grow: 1.0, min_w: 0.0, h_full, children: [
                 navbar,
-                // min_h(0) lets the flex child shrink to the window instead of its content height.
-                Column(w_full, grow: 1.0, min_h: 0.0, clip, gap: t.space.lg, p: t.space.lg, scroll_y: SCROLL_PAGE, children: [
-                    Column(gap: t.space.xs, children: [
-                        Text(title, size: t.type_scale.title, weight: Bold),
-                        Text(subtitle, color: c.text_muted, size: t.type_scale.small),
-                    ]),
-                    content,
-                ]),
+                body,
             ]),
+            if arena.files_hovering { drop_hint(arena, t) }
             if app.palette_open {
                 global_search_modal(app, arena, t)
             }
@@ -337,6 +350,48 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             }
             if let Some(toasts) = toasts { toasts }
         ])
+    );
+    show_dialog_text(arena);
+    root
+}
+
+/// The text of an [`AlertDialog`] scrolls and grows, which gives it no height in a dialog that
+/// is as high as its content.
+/// shortcut: works around eayui 0.25, remove it when the dialog there shows its text.
+fn show_dialog_text(arena: &mut UiArena) {
+    let texts: Vec<NodeId> = arena
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.accessible
+                .as_ref()
+                .is_some_and(|a| a.role == AccessRole::AlertDialog)
+        })
+        .filter_map(|n| n.children.get(1).copied())
+        .collect();
+    for text in texts {
+        arena.nodes[text].style.flex_grow = 0.0;
+    }
+}
+
+/// Shown while files are held over the window.
+fn drop_hint(arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let c = &t.colors;
+    ui!(arena, t =>
+        Container(
+            absolute,
+            inset: (Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+            z_index: 240,
+            bg: c.canvas.with_alpha(0.72),
+            border: (2.0, c.accent),
+            items_center,
+            justify_center,
+            child: Column(gap: t.space.sm, items_center, children: [
+                Icon(IconKind::FolderOpen, size: 36.0, color: c.accent),
+                Text("Drop a folder to scan it", size: t.type_scale.heading, weight: SemiBold),
+                Text("Drop a file to scan the folder it is in. Nothing is changed.", size: t.type_scale.small, color: c.text_muted),
+            ])
+        )
     )
 }
 
@@ -430,7 +485,7 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
         ),
         PAGE_JUNK => (
             "Junk",
-            "Build output and dependency folders your tools can recreate.",
+            "Build output, dependencies and caches that your tools and apps can recreate.",
         ),
         PAGE_FILES => (
             "Largest files",
@@ -440,15 +495,15 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
         PAGE_HISTORY => ("History & Undo", "Every cleanup, reversible in one click."),
         PAGE_ORGANIZE => (
             "AI Organize",
-            "Dry-run ActionPlan from Smart Local Rules or eay-core. Review before applying.",
+            "Get a plan for tidying this folder. Nothing moves until you approve it.",
         ),
         PAGE_MAP => (
             "Storage map",
-            "Full-width GPU treemap of disk usage. Click any folder block to drill in.",
+            "Every folder and file as a block, sized by the space it takes.",
         ),
         PAGE_EXPLORER => (
             "Explorer",
-            "Fast storage-focused folder browser with size bars, search, and quick inspector actions.",
+            "Browse folders by size, search every file, and act on what you find.",
         ),
         PAGE_BACKUP => (
             "Cloud Backup",
@@ -456,7 +511,7 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
         ),
         PAGE_PREFS => (
             "Preferences",
-            "Notification behavior, toast auto-dismiss timer, auto-updater, and appearance.",
+            "Appearance, excluded folders, notifications and updates.",
         ),
         PAGE_REPOS => (
             "Git repos",
@@ -468,7 +523,7 @@ fn page_meta(page: usize) -> (&'static str, &'static str) {
         ),
         PAGE_RULES => (
             "Rules & MCP",
-            "Automated cleanup rules and stdio MCP server for eay-core / eay-workspace.",
+            "Cleanup rules that run for you, and access for AI tools.",
         ),
         PAGE_SYSTEM => (
             "Processes & Ports",
@@ -494,14 +549,14 @@ fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTh
             started,
             entries,
             stats,
-        } => scan_bento(arena, t, &app.root, *entries, *started, *stats),
+        } => scan_bento(app, *entries, *started, stats, arena, t),
         RootState::Cleaning { started } => {
             let body = progress(arena, t, "Moving items to Trash".to_string(), 0, *started);
             kit::panel(
                 arena,
                 t,
                 "Cleaning in progress",
-                "SafetyGuard verified every path before moving to Trash.",
+                "Every path was checked before moving to the Trash.",
                 None,
                 body,
             )
@@ -537,160 +592,126 @@ fn status_view(app: &SweepApp, state: &RootState, arena: &mut UiArena, t: &EayTh
     }
 }
 
-/// Symmetrical GPU scan cockpit shown during live disk scans:
-/// centered hero card with `BorderBeam` + balanced 4-column speed & elapsed telemetry row.
-fn scan_bento(
-    arena: &mut UiArena,
-    t: &EayTheme,
-    root: &Path,
-    entries: u64,
-    started: std::time::Instant,
-    stats: crate::worker::ScanStats,
-) -> NodeId {
-    let c = &t.colors;
-    let elapsed_s = started.elapsed().as_secs_f64();
-
-    let big_count = RollingNumber::new(0x5CA0_0001, entries as f64)
-        .size(56.0)
-        .color(c.accent)
-        .weight(FontWeight::Bold)
-        .roll_in(true)
-        .build(arena, t);
-    let current_val = RollingNumber::new(0x5CA0_0002, stats.current_rate.round())
-        .size(30.0)
-        .color(c.text)
-        .weight(FontWeight::Bold)
-        .build(arena, t);
-    let peak_val = RollingNumber::new(0x5CA0_0004, stats.peak_rate.round())
-        .size(30.0)
-        .color(c.accent)
-        .weight(FontWeight::Bold)
-        .build(arena, t);
-    let avg_val = RollingNumber::new(0x5CA0_0005, stats.avg_rate.round())
-        .size(30.0)
-        .color(c.text)
-        .weight(FontWeight::Bold)
-        .build(arena, t);
-    let elapsed_val = RollingNumber::new(0x5CA0_0003, elapsed_s.floor())
-        .size(30.0)
-        .color(c.text)
-        .weight(FontWeight::Bold)
-        .suffix("s")
-        .build(arena, t);
-
-    let live_status = Status::new("Scanning live", StatusKind::Building).build(arena, t);
+/// The logo in a ring that breathes with the time a job has run.
+fn beacon(size: f32, elapsed_s: f64, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let logo = Image::memory(BRAND_LOGO_PNG.to_vec())
-        .size(26.0, 26.0)
+        .size(size, size)
         .shape(ImageShape::Rounded)
         .bordered(false)
         .build(arena, t);
-    let beacon = PulseRings::new(logo)
-        .size(44.0)
-        .color(c.accent)
-        .build(arena, t);
-    let dots = LoadingDots::new()
-        .count(5)
-        .size(6.0)
-        .color(c.accent)
-        .build(arena, t);
-    let root_text = root.display().to_string();
+    let glow = if arena.reduced_motion {
+        0.5
+    } else {
+        0.5 - 0.5 * (elapsed_s * std::f64::consts::PI).cos() as f32
+    };
+    let accent = t.colors.accent;
+    ui!(arena, t =>
+        Container(
+            p: 9.0,
+            rounded: t.radius.lg,
+            bg: accent.with_alpha(0.06 + 0.10 * glow),
+            border: (1.0, accent.with_alpha(0.25 + 0.45 * glow)),
+            child: logo,
+        )
+    )
+}
 
-    let hero_inner = ui!(arena, t =>
-        Column(w_full, gap: t.space.md, items_center, children: [
-            Row(w_full, justify_between, items_center, gap: t.space.sm, children: [
-                Row(gap: t.space.sm, items_center, children: [live_status, dots]),
-                Button("Cancel scan", variant: ButtonVariant::Danger, size: ControlSize::Sm, on_click: msg(ACT_CANCEL_SCAN)),
-            ]),
-            Column(w_full, gap: t.space.xs, items_center, children: [
-                beacon,
-                Text("ENTRIES SCANNED", size: t.type_scale.caption, color: c.text_muted),
-                big_count,
-                Text(root_text, size: t.type_scale.caption, family: Mono, color: c.text_secondary, no_wrap: true),
-            ]),
-            Row(w_full, justify_center, items_center, gap: t.space.md, wrap, children: [
-                Text("Read-only parallel scan", size: t.type_scale.caption, color: c.text_muted),
-                Text("·", size: t.type_scale.caption, color: c.text_muted),
-                Text("jwalk + rayon multi-core", size: t.type_scale.caption, family: Mono, color: c.text_muted),
-                Text("·", size: t.type_scale.caption, color: c.text_muted),
-                Text("Nothing is modified", size: t.type_scale.caption, color: c.text_muted),
-            ]),
+/// A number that changes many times a second. All digits are equally wide, so it stands still.
+/// The mono font only comes in the regular weight; another weight falls back to the normal font.
+fn counter(value: &str, size: f32, color: Rgba, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    ui!(arena, t => Text(value, size: size, family: Mono, color: color, no_wrap: true))
+}
+
+/// The Overview while its folder is scanned: what was found, and how fast.
+fn scan_bento(
+    app: &SweepApp,
+    entries: u64,
+    started: std::time::Instant,
+    stats: &crate::worker::ScanStats,
+    arena: &mut UiArena,
+    t: &EayTheme,
+) -> NodeId {
+    let c = &t.colors;
+    let elapsed = started.elapsed();
+    let sizes = app.worker.live_sizes(&app.root);
+    let total = counter(&format_bytes(sizes.total), 26.0, c.text, arena, t);
+    let centre = ui!(arena, t =>
+        Column(gap: 2.0, items_center, children: [
+            total,
+            Text("found so far", size: t.type_scale.caption, color: c.text_muted),
         ])
     );
-    let hero_card = BorderBeam::new(hero_inner)
-        .width(1.6)
-        .period_secs(3.6)
-        .colors(c.info, c.accent)
-        .padding(t.space.lg)
-        .build(arena, t);
+    let dark = app.dark_mode;
+    let ring = ring::ring(
+        &sizes.folders,
+        sizes.total,
+        236.0,
+        Some(centre),
+        dark,
+        arena,
+        t,
+    );
+    let legend = ring::legend(&sizes.folders, sizes.total, false, dark, arena, t);
+    let curve_w = page_width(arena, t) - 2.0 * t.space.lg;
+    let curve = overview_stats::speed_curve(&stats.speed, (curve_w, 56.0), arena, t);
+    let hero = ui!(arena, t =>
+        Container(
+            w_full,
+            p: t.space.lg,
+            rounded: t.radius.lg,
+            bg: c.surface,
+            border: (1.0, c.border),
+            child: Column(w_full, gap: t.space.lg, children: [
+                Row(w_full, gap: t.space.xl, items_center, justify_center, wrap, children: [
+                    ring,
+                    Column(grow: 1.0, basis: 0.0, min_w: 260.0, gap: t.space.md, children: [
+                        Column(gap: 2.0, children: [
+                            Text(format!("Scanning {}", root_label(&app.root)), size: t.type_scale.label, weight: SemiBold, max_lines: 1),
+                            Text("Read-only. Nothing is changed.", size: t.type_scale.caption, color: c.text_muted),
+                        ]),
+                        // Room for every line, so nothing jumps when one is added.
+                        Container(w_full, h: 130.0, child: legend),
+                    ]),
+                ]),
+                // The room is kept, so nothing jumps when the curve starts.
+                Container(w_full, h: 56.0, children: [
+                    if let Some(cv) = curve { cv }
+                ]),
+            ])
+        )
+    );
 
-    let metric_card = |icon: IconKind,
-                       icon_color,
-                       title: &'static str,
-                       big: NodeId,
-                       unit: &'static str,
-                       foot: &'static str,
-                       arena: &mut UiArena| {
+    let rate = |v: f64| format!("{}/s", fmt_count(v.round() as u64));
+    let metrics: Vec<NodeId> = [
+        (IconKind::File, c.text_secondary, "Files and folders", fmt_count(entries)),
+        (IconKind::Activity, c.info, "Speed now", rate(stats.current_rate)),
+        (IconKind::Zap, c.accent, "Peak speed", rate(stats.peak_rate)),
+        (IconKind::Clock, c.text_secondary, "Elapsed", format!("{}s", elapsed.as_secs())),
+    ]
+    .into_iter()
+    .map(|(icon, icon_color, title, value)| {
+        let value = counter(&value, 22.0, c.text, arena, t);
         ui!(arena, t =>
-            Container(
+            Column(
                 grow: 1.0,
                 basis: 0.0,
                 min_w: 170.0,
-                h: 132.0,
                 p: t.space.md,
+                gap: t.space.sm,
                 rounded: t.radius.lg,
                 bg: c.surface,
                 border: (1.0, c.border),
-                child: Column(w_full, h_full, justify_between, children: [
+                children: [
                     Row(gap: t.space.xs, items_center, children: [
                         Icon(icon, size: 14.0, color: icon_color),
                         Text(title, size: t.type_scale.caption, weight: SemiBold, color: c.text_secondary),
                     ]),
-                    Column(gap: 2.0, children: [
-                        big,
-                        Text(unit, size: t.type_scale.caption, color: c.text_muted),
-                    ]),
-                    Text(foot, size: t.type_scale.caption, color: c.text_muted),
-                ])
+                    value,
+                ]
             )
         )
-    };
-
-    let m_cur = metric_card(
-        IconKind::Activity,
-        c.info,
-        "Current speed",
-        current_val,
-        "entries / sec",
-        "Rolling window",
-        arena,
-    );
-    let m_peak = metric_card(
-        IconKind::Zap,
-        c.accent,
-        "Peak speed",
-        peak_val,
-        "entries / sec",
-        "Highest observed",
-        arena,
-    );
-    let m_avg = metric_card(
-        IconKind::Gauge,
-        c.text_secondary,
-        "Average speed",
-        avg_val,
-        "entries / sec",
-        "Since scan start",
-        arena,
-    );
-    let m_time = metric_card(
-        IconKind::Clock,
-        c.text_secondary,
-        "Elapsed",
-        elapsed_val,
-        "seconds",
-        "Background worker",
-        arena,
-    );
+    })
+    .collect();
 
     let safety_strip = ui!(arena, t =>
         Container(
@@ -703,9 +724,9 @@ fn scan_bento(
                 Row(gap: t.space.sm, items_center, children: [
                     Icon(IconKind::ShieldCheck, size: 18.0, color: c.success),
                     Column(gap: 2.0, children: [
-                        Text("SafetyGuard active", size: t.type_scale.small, weight: SemiBold),
+                        Text("Protected folders are skipped", size: t.type_scale.small, weight: SemiBold),
                         Text(
-                            "System folders and credentials (.ssh, .gnupg, .aws, .kube, Keychains) are blocked automatically.",
+                            "System folders and credentials (.ssh, .gnupg, .aws, .kube, Keychains) can never be cleaned.",
                             size: t.type_scale.caption,
                             color: c.text_muted,
                         ),
@@ -718,13 +739,16 @@ fn scan_bento(
 
     ui!(arena, t =>
         Column(w_full, gap: t.space.md, children: [
-            hero_card,
-            Row(w_full, gap: t.space.md, wrap, items_stretch, children: [m_cur, m_peak, m_avg, m_time]),
+            hero,
+            Row(w_full, gap: t.space.md, wrap, items_stretch, children: [
+                for m in metrics { m }
+            ]),
             safety_strip,
         ])
     )
 }
 
+/// A job that runs in the background: what it does, for how long, and how much it has read.
 fn progress(
     arena: &mut UiArena,
     t: &EayTheme,
@@ -733,82 +757,54 @@ fn progress(
     started: std::time::Instant,
 ) -> NodeId {
     let c = &t.colors;
-    let elapsed_s = started.elapsed().as_secs_f64();
-    let dots = LoadingDots::new()
-        .count(5)
-        .size(6.5)
-        .color(c.accent)
-        .build(arena, t);
-    let beacon_logo = Image::memory(BRAND_LOGO_PNG.to_vec())
-        .size(22.0, 22.0)
-        .shape(ImageShape::Rounded)
-        .bordered(false)
-        .build(arena, t);
-    let radar = PulseRings::new(beacon_logo)
-        .size(38.0)
-        .rings(3)
-        .period_secs(2.2)
-        .color(c.accent)
-        .build(arena, t);
-    let status_pill = Status::new("Running", StatusKind::Building).build(arena, t);
-    let timer = RollingNumber::new(0x5CA0_0010, elapsed_s.floor())
-        .size(38.0)
-        .color(c.accent)
-        .weight(FontWeight::Bold)
-        .suffix("s")
-        .build(arena, t);
-    let entry_node = (entries > 0).then(|| {
-        let count = RollingNumber::new(0x5CA0_0011, entries as f64)
-            .size(38.0)
-            .color(c.text)
-            .weight(FontWeight::Bold)
-            .roll_in(true)
-            .build(arena, t);
-        ui!(arena, t =>
-            Column(gap: 2.0, children: [
-                Text("ENTRIES INDEXED", size: t.type_scale.caption, color: c.text_muted),
-                count,
-            ])
-        )
-    });
-    let inner = ui!(arena, t =>
-        Column(w_full, gap: t.space.md, children: [
-            Row(w_full, justify_between, items_center, wrap, gap: t.space.md, children: [
+    let elapsed = started.elapsed();
+    let beacon = beacon(22.0, elapsed.as_secs_f64(), arena, t);
+    let mut figures = Vec::new();
+    if entries > 0 {
+        figures.push(("Files and folders", fmt_count(entries)));
+    }
+    figures.push(("Elapsed", format!("{}s", elapsed.as_secs())));
+    let figures: Vec<NodeId> = figures
+        .into_iter()
+        .map(|(label, value)| {
+            let value = counter(&value, 22.0, c.text, arena, t);
+            ui!(arena, t =>
+                Column(gap: 2.0, items_end, children: [
+                    Text(label, size: t.type_scale.caption, color: c.text_muted),
+                    value,
+                ])
+            )
+        })
+        .collect();
+    ui!(arena, t =>
+        Container(
+            w_full,
+            p: t.space.lg,
+            rounded: t.radius.lg,
+            bg: c.surface,
+            border: (1.0, c.border),
+            child: Row(w_full, justify_between, items_center, wrap, gap: t.space.md, children: [
                 Row(gap: t.space.md, items_center, children: [
-                    radar,
-                    Column(gap: 6.0, children: [
-                        Row(gap: t.space.sm, items_center, wrap, children: [
-                            status_pill,
-                            dots,
-                        ]),
+                    beacon,
+                    Column(gap: 2.0, children: [
                         Text(what, size: t.type_scale.label, weight: SemiBold),
                         Text(
-                            "Runs in the background — switch pages or folders anytime.",
+                            "Runs in the background. You can open other pages.",
                             color: c.text_muted,
                             size: t.type_scale.caption,
                         ),
                     ]),
                 ]),
                 Row(gap: t.space.xl, items_center, children: [
-                    if let Some(e) = entry_node { e }
-                    Column(gap: 2.0, children: [
-                        Text("ELAPSED", size: t.type_scale.caption, color: c.text_muted),
-                        timer,
-                    ]),
+                    for f in figures { f }
                 ]),
-            ]),
-        ])
-    );
-    BorderBeam::new(inner)
-        .width(1.8)
-        .period_secs(3.2)
-        .colors(c.info, c.accent)
-        .padding(t.space.lg)
-        .build(arena, t)
+            ])
+        )
+    )
 }
 
 /// Explains privacy-protected folders and links to the Full Disk Access settings.
-fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str) -> NodeId {
+fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str, can_hide: bool) -> NodeId {
     if !cfg!(target_os = "macos") {
         return ui!(arena, t =>
             AlertBanner("Some folders can't be read", message.to_string(), tone: BadgeTone::Warning)
@@ -816,16 +812,23 @@ fn fda_banner(arena: &mut UiArena, t: &EayTheme, message: &str) -> NodeId {
     }
     ui!(arena, t =>
         Column(w_full, gap: t.space.sm, children: [
-            AlertBanner(
-                "Full Disk Access needed",
-                format!(
-                    "{message} Allow eay-sweep in Privacy & Security > Full Disk Access, then restart it. \
-                     When you start it from a terminal, allow the terminal app instead."
-                ),
-                tone: BadgeTone::Warning,
+            // Solid, so that the desktop does not swallow the coloured text.
+            Container(w_full, bg: t.colors.surface.with_alpha(1.0), rounded: t.radius.md, child:
+                AlertBanner(
+                    "Full Disk Access needed",
+                    format!(
+                        "{message}\n\
+                         Turn on eay-sweep in the Full Disk Access settings, then restart it.\n\
+                         Already on? That switch is for an older copy. Turning it off and on does not help: \
+                         remove eay-sweep from the list with the minus button, add it again with plus, then restart it.\n\
+                         Started from a terminal? Allow the terminal app instead."
+                    ),
+                    tone: BadgeTone::Warning,
+                )
             ),
-            Row(children: [
+            Row(gap: t.space.sm, children: [
                 Button("Open Full Disk Access settings", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_OPEN_FDA)),
+                if can_hide { Button("Don't show again", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_FDA_HIDE)) }
             ]),
         ])
     )
@@ -869,9 +872,14 @@ fn parent_hint(path: &Path, root: &Path) -> String {
     }
 }
 
-/// `1 folder`, `2,048 folders`.
-fn plural(n: u64, noun: &str) -> String {
-    format!("{} {noun}{}", fmt_count(n), if n == 1 { "" } else { "s" })
+/// `1 folder`, `2,048 folders`, `3 matches`.
+pub(crate) fn plural(n: u64, noun: &str) -> String {
+    let end = match n {
+        1 => "",
+        _ if noun.ends_with('s') || noun.ends_with("ch") => "es",
+        _ => "s",
+    };
+    format!("{} {noun}{end}", fmt_count(n))
 }
 
 /// `2307772` -> `2,307,772`.
@@ -890,10 +898,33 @@ fn fmt_count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn plural_spells_the_ending() {
+        assert_eq!(super::plural(1, "process"), "1 process");
+        assert_eq!(super::plural(40, "process"), "40 processes");
+        assert_eq!(super::plural(2, "match"), "2 matches");
+        assert_eq!(super::plural(0, "cache"), "0 caches");
+    }
+
+    #[test]
     fn fmt_count_groups_thousands() {
         assert_eq!(super::fmt_count(0), "0");
         assert_eq!(super::fmt_count(999), "999");
         assert_eq!(super::fmt_count(1000), "1,000");
         assert_eq!(super::fmt_count(2_307_772), "2,307,772");
+    }
+
+    /// A self-running animation redraws the whole window, glass included, at the display's rate.
+    #[test]
+    fn job_screens_do_not_ask_for_frames() {
+        let (mut arena, t) = Default::default();
+        let started = std::time::Instant::now();
+        let stats = crate::worker::ScanStats {
+            speed: vec![1.0, 3.0, 2.0],
+            ..Default::default()
+        };
+        let app = crate::SweepApp::new();
+        super::scan_bento(&app, 1_234, started, &stats, &mut arena, &t);
+        super::progress(&mut arena, &t, "Listing".into(), 5, started);
+        assert!(!arena.wants_continuous_frame);
     }
 }

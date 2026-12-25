@@ -63,8 +63,34 @@ impl SweepApp {
                 self.palette_query.clear();
             }
             ACT_THEME_TOGGLE => {
-                self.dark_mode = !self.dark_mode;
-                self.theme = brand_theme(self.dark_mode);
+                self.set_theme(if self.dark_mode {
+                    ThemeChoice::Light
+                } else {
+                    ThemeChoice::Dark
+                });
+            }
+            a if (ACT_THEME_BASE..ACT_THEME_BASE + 3).contains(&a) => {
+                self.set_theme(ThemeChoice::ALL[index(ACT_THEME_BASE)]);
+            }
+            a if (ACT_BACKGROUND_BASE..ACT_BACKGROUND_BASE + 8).contains(&a) => {
+                self.prefs.background = Background::ALL[index(ACT_BACKGROUND_BASE)];
+                self.prefs.save(prefs_file().as_deref());
+            }
+            ACT_GLASS_TOGGLE => {
+                self.prefs.glass = !self.prefs.glass;
+                self.apply_theme();
+                self.prefs.save(prefs_file().as_deref());
+            }
+            a if (ACT_GLASS_BLUR_BASE..ACT_GLASS_BLUR_BASE + 3).contains(&a) => {
+                self.prefs.glass_blur = GlassBlur::ALL[index(ACT_GLASS_BLUR_BASE)];
+                self.prefs.save(prefs_file().as_deref());
+            }
+            ACT_COPY_DONE => self
+                .worker
+                .notify("Copied", "It is on the clipboard.".into(), true),
+            ACT_COPY_FAILED => {
+                let why = "The system did not give access to the clipboard.";
+                self.worker.notify("Copy failed", why.into(), false);
             }
             a if (ACT_CHART_MODE_BASE..ACT_CHART_MODE_BASE + 4).contains(&a) => {
                 if let Some(&mode) = FileChartMode::ALL.get(index(ACT_CHART_MODE_BASE)) {
@@ -73,10 +99,14 @@ impl SweepApp {
             }
             ACT_CANCEL_SCAN => self.worker.cancel(&self.root),
             ACT_PICK_FOLDER => self.worker.pick_folder(FolderPurpose::Open, &self.root),
-            ACT_TRASH_OPEN => self.confirm_open = !self.selected.is_empty(),
+            ACT_TRASH_OPEN => {
+                self.keep_open_app_caches();
+                self.confirm_open = !self.selected.is_empty();
+            }
             ACT_TRASH_CANCEL => self.confirm_open = false,
             ACT_TRASH_CONFIRM => {
                 self.confirm_open = false;
+                self.keep_open_app_caches();
                 let items = self.selected_junk();
                 self.selected.clear();
                 if !items.is_empty() {
@@ -214,10 +244,10 @@ impl SweepApp {
             }
             ACT_APP_REMOVE_CANCEL => self.app_confirm_idx = None,
             ACT_APP_REMOVE_CONFIRM => {
-                if let Some((_name, items)) = self.pending_app_removal() {
+                self.refuse_open_app();
+                if let Some((app, leftovers)) = self.pending_app_removal() {
                     self.app_confirm_idx = None;
-                    self.worker.clean(self.root.clone(), items, "item");
-                    self.worker.scan_apps();
+                    self.worker.uninstall(self.root.clone(), app, leftovers);
                 }
             }
             ACT_PLAN_LOCAL => {
@@ -560,7 +590,7 @@ impl SweepApp {
                     .backup_targets()
                     .get(index(ACT_BACKUP_TEST_BASE))
                 {
-                    self.worker.test_backup_target(t.target.clone());
+                    self.worker.test_backup_target(t.clone());
                 }
             }
             a if (ACT_BACKUP_DELETE_BASE..ACT_BACKUP_DELETE_BASE + SLOTS).contains(&a) => {
@@ -664,11 +694,12 @@ impl SweepApp {
             }
             ACT_EXPLORER_COPY_PATH => {
                 if let Some(entry) = self.explorer_selected_entry() {
-                    let s = entry.path.display().to_string();
-                    match copy_to_clipboard(&s) {
-                        Ok(()) => self.worker.notify("Path copied", s, true),
-                        Err(e) => self.worker.notify("Copy failed", e, false),
-                    }
+                    self.copy(ClipboardData::Text(entry.path.display().to_string()));
+                }
+            }
+            ACT_EXPLORER_COPY_FILE => {
+                if let Some(entry) = self.explorer_selected_entry() {
+                    self.copy(ClipboardData::Files(vec![entry.path]));
                 }
             }
             ACT_EXPLORER_SCAN_HERE => {
@@ -751,21 +782,12 @@ impl SweepApp {
                         .map(|f| f.path.clone())
                 });
                 if let Some(Some(path)) = target {
-                    if let Some(parent) = path.parent() {
-                        self.explorer_dir = parent.to_path_buf();
-                    }
-                    self.explorer_selected = Some(path);
-                    self.explorer_query.clear();
-                    self.page = PAGE_EXPLORER;
+                    self.show_in_explorer(path);
                 }
             }
             a if a >= ACT_PALETTE_COPY_BASE => {
                 if let Some(entry) = self.palette_file_hits().get(index(ACT_PALETTE_COPY_BASE)) {
-                    let s = entry.path.display().to_string();
-                    match copy_to_clipboard(&s) {
-                        Ok(()) => self.worker.notify("Path copied", s, true),
-                        Err(e) => self.worker.notify("Copy failed", e, false),
-                    }
+                    self.copy(ClipboardData::Text(entry.path.display().to_string()));
                 }
             }
             a if a >= ACT_PALETTE_REVEAL_BASE => {
@@ -886,6 +908,7 @@ impl SweepApp {
             }
             a if a >= ACT_APP_TRASH_BASE => {
                 self.app_confirm_idx = Some(index(ACT_APP_TRASH_BASE));
+                self.refuse_open_app();
             }
             a if a >= ACT_REPO_ITEM_BASE => {
                 if let ReposState::Ready(repos) = self.worker.repos_state()
@@ -896,6 +919,10 @@ impl SweepApp {
                 }
             }
             ACT_OPEN_FDA => open_full_disk_access_settings(),
+            ACT_FDA_HIDE => {
+                self.prefs.hide_access_banner = true;
+                self.prefs.save(prefs_file().as_deref());
+            }
             ACT_EMPTY_TRASH_OPEN => self.empty_trash_open = true,
             ACT_EMPTY_TRASH_CANCEL => self.empty_trash_open = false,
             ACT_EMPTY_TRASH_CONFIRM => {
@@ -910,16 +937,17 @@ impl SweepApp {
                 }
             }
             a if (ACT_DRILL_BASE..ACT_CRUMB_BASE).contains(&a) => {
-                let dir = self
+                let item = self
                     .with_report(|r| {
                         r.children
                             .get(index(ACT_DRILL_BASE))
                             .map(|c| c.path.clone())
                     })
-                    .flatten()
-                    .filter(|p| p.is_dir());
-                if let Some(dir) = dir {
-                    self.open(dir);
+                    .flatten();
+                match item {
+                    Some(dir) if dir.is_dir() => self.open(dir),
+                    Some(file) if file.is_file() => self.show_in_explorer(file),
+                    _ => {}
                 }
             }
             a if (ACT_CRUMB_BASE..ACT_GROUP_TOGGLE_BASE).contains(&a) => {

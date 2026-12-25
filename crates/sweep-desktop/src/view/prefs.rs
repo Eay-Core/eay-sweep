@@ -1,14 +1,15 @@
 //! Preferences page: notification behavior, toast auto-dismiss timer, updater, and theme.
 
+use super::backdrop;
 use super::kit::{self, ListRow};
-use crate::prefs::TOAST_DURATION_CHOICES;
+use crate::prefs::{Background, GlassBlur, TOAST_DURATION_CHOICES, ThemeChoice};
 use crate::worker::APP_VERSION;
 use crate::*;
 use eayui_components::{
     Badge, BadgeTone, Button, ButtonVariant, Checkbox, CheckboxState, ControlSize, Icon, IconKind,
-    ItemGroup, ToggleGroup, ToggleGroupItem, ui,
+    ItemGroup, Slider, ToggleGroup, ToggleGroupItem, ui,
 };
-use eayui_core::{EayTheme, NodeId, UiArena};
+use eayui_core::{DecorateNode, EayTheme, FontWeight, NodeId, UiArena};
 
 pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
     let c = &t.colors;
@@ -84,33 +85,155 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
                 Badge(format!("v{APP_VERSION}"), tone: BadgeTone::Neutral),
                 Button("Check for updates", variant: ButtonVariant::Outline, size: ControlSize::Sm, on_click: msg(ACT_UPDATE_CHECK)),
             ]),
-            Container(w_full, h: 1.0, bg: c.border),
-            Row(w_full, gap: t.space.sm, items_center, wrap, children: [
-                Icon(if app.dark_mode { IconKind::Moon } else { IconKind::Sun }, size: 16.0, color: c.text_secondary),
-                Column(grow: 1.0, min_w: 160.0, gap: 2.0, children: [
-                    Text("Appearance", size: t.type_scale.small, weight: Medium),
-                    Text(if app.dark_mode { "Obsidian Dark with subtle ambient gradient" } else { "Alabaster Light with soft ambient gradient" }, size: t.type_scale.caption, color: c.text_muted),
-                ]),
-                Button(
-                    if app.dark_mode { "Switch to Light" } else { "Switch to Dark" },
-                    variant: ButtonVariant::Outline,
-                    size: ControlSize::Sm,
-                    on_click: msg(ACT_THEME_TOGGLE),
-                ),
-            ]),
         ])
     );
     let update_card = kit::panel(
         arena,
         t,
-        "Updates & Appearance",
-        "Keep eay-sweep up to date and switch themes anytime.",
+        "Updates",
+        "New versions come from GitHub Releases.",
         None,
         update_body,
     );
 
+    let theme_toggle = ToggleGroup::new(ThemeChoice::ALL.iter().enumerate().map(|(i, &choice)| {
+        ToggleGroupItem::new(
+            choice.label(),
+            p.theme == choice,
+            msg(ACT_THEME_BASE + i as u64),
+        )
+    }))
+    .size(ControlSize::Sm)
+    .build(arena, t);
+    let swatches: Vec<NodeId> = Background::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &background)| swatch(app, background, i, arena, t))
+        .collect();
+    let glass_rows = if p.glass {
+        glass_rows(app, arena, t)
+    } else {
+        Vec::new()
+    };
+    let appearance_body = ui!(arena, t =>
+        Column(w_full, gap: t.space.md, children: [
+            Row(w_full, gap: t.space.sm, items_center, wrap, children: [
+                Column(grow: 1.0, min_w: 180.0, gap: 2.0, children: [
+                    Text("Theme", size: t.type_scale.small, weight: Medium),
+                    Text("System follows the light or dark setting of your computer.", size: t.type_scale.caption, color: c.text_muted),
+                ]),
+                theme_toggle,
+            ]),
+            Container(w_full, h: 1.0, bg: c.border),
+            Text("Background", size: t.type_scale.small, weight: Medium),
+            Row(w_full, gap: t.space.md, wrap, children: [
+                for s in swatches { s }
+            ]),
+            Container(w_full, h: 1.0, bg: c.border),
+            Checkbox(
+                if p.glass { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                label: "Glass",
+                description: if cfg!(target_os = "macos") {
+                    "The desktop shows through the window, blurred. Dialogs stay solid."
+                } else {
+                    "The background shows through the sidebar, the top bar and the cards. Dialogs stay solid."
+                },
+                anim_id: 9_500_005,
+                on_click: msg(ACT_GLASS_TOGGLE),
+            ),
+            for row in glass_rows { row }
+        ])
+    );
+    let appearance = kit::panel(arena, t, "Appearance", "", None, appearance_body);
     let excluded = excluded_card(app, arena, t);
-    ui!(arena, t => Column(w_full, gap: t.space.md, children: [excluded, notif_card, update_card]))
+    ui!(arena, t => Column(w_full, gap: t.space.md, children: [appearance, excluded, notif_card, update_card]))
+}
+
+/// How the glass looks. Only macOS shows the desktop, so the rest has less to set.
+fn glass_rows(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> Vec<NodeId> {
+    let p = &app.prefs;
+    let slider = |value: u8, action, arena: &mut UiArena| {
+        Slider::new(f32::from(value), 0.0, 100.0)
+            .step(5.0)
+            .width(200.0)
+            .on_change(msg(action))
+            .build(arena, t)
+    };
+    let mut rows = Vec::new();
+    if cfg!(target_os = "macos") {
+        let transparency = slider(p.glass_transparency, ACT_GLASS_TRANSPARENCY, arena);
+        rows.push((
+            "Transparency",
+            "How much of the desktop shows. Text stays readable at 100.",
+            transparency,
+        ));
+        let blur = ToggleGroup::new(GlassBlur::ALL.iter().enumerate().map(|(i, &blur)| {
+            ToggleGroupItem::new(
+                blur.label(),
+                p.glass_blur == blur,
+                msg(ACT_GLASS_BLUR_BASE + i as u64),
+            )
+        }))
+        .size(ControlSize::Sm)
+        .build(arena, t);
+        rows.push((
+            "Blur",
+            "Vivid keeps the colours of the desktop, Frosted turns them almost grey.",
+            blur,
+        ));
+    }
+    let shine = slider(p.glass_shine, ACT_GLASS_SHINE, arena);
+    rows.push((
+        "Edge shine",
+        "The light on the edges of the sidebar and the top bar.",
+        shine,
+    ));
+    rows.into_iter()
+        .map(|(title, hint, control)| {
+            ui!(arena, t =>
+                Row(w_full, gap: t.space.sm, items_center, wrap, children: [
+                    Column(grow: 1.0, min_w: 180.0, gap: 2.0, children: [
+                        Text(title, size: t.type_scale.small, weight: Medium),
+                        Text(hint, size: t.type_scale.caption, color: t.colors.text_muted),
+                    ]),
+                    control,
+                ])
+            )
+        })
+        .collect()
+}
+
+/// A small version of `background` with its name; a click chooses it.
+fn swatch(
+    app: &SweepApp,
+    background: Background,
+    i: usize,
+    arena: &mut UiArena,
+    t: &EayTheme,
+) -> NodeId {
+    let c = &t.colors;
+    let size = (104.0, 64.0);
+    let chosen = app.prefs.background == background;
+    let layers = backdrop::layers(background, app.dark_mode, size, t.radius.md, arena);
+    let mut picture = ui!(arena, t =>
+        Container(w: size.0, h: size.1, rounded: t.radius.md, clip, bg: app.theme.colors.canvas.with_alpha(1.0), border: (1.0, c.border_strong), children: [
+            for layer in layers { layer }
+        ])
+    );
+    if chosen {
+        picture = picture.with_ring(arena, 2.0, 2.0, c.accent);
+    }
+    ui!(arena, t =>
+        Column(gap: 6.0, items_center, on_click: msg(ACT_BACKGROUND_BASE + i as u64), children: [
+            picture,
+            Text(
+                background.label(),
+                size: t.type_scale.caption,
+                weight: if chosen { FontWeight::SemiBold } else { FontWeight::Medium },
+                color: if chosen { c.text } else { c.text_muted },
+            ),
+        ])
+    )
 }
 
 /// Folders that are never scanned or cleaned.

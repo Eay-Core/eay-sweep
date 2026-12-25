@@ -43,7 +43,7 @@ pub(super) struct IndexShared {
 }
 
 impl IndexShared {
-    fn set(&mut self, index: Option<Arc<FileIndex>>) {
+    pub(super) fn set(&mut self, index: Option<Arc<FileIndex>>) {
         self.current = index;
         self.version += 1;
         self.last_used = Some(Instant::now());

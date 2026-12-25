@@ -107,6 +107,21 @@ pub const ACT_DUP_EXPORT: ActionId = 976;
 pub const ACT_FILES_SELECT_ALL: ActionId = 977;
 /// Plus the index in `ExplorerSort::ALL`.
 pub const ACT_FILES_SORT_BASE: ActionId = 980;
+/// Plus the index in [`ThemeChoice::ALL`].
+pub const ACT_THEME_BASE: ActionId = 983;
+pub const ACT_EXPLORER_COPY_FILE: ActionId = 986;
+pub const ACT_COPY_DONE: ActionId = 987;
+pub const ACT_COPY_FAILED: ActionId = 988;
+/// A drag out of the window ended; nothing changes in the app.
+pub const ACT_DRAGGED_OUT: ActionId = 989;
+/// Plus the index in [`Background::ALL`].
+pub const ACT_BACKGROUND_BASE: ActionId = 990;
+pub const ACT_GLASS_TOGGLE: ActionId = 998;
+/// Plus the index in [`GlassBlur::ALL`].
+pub const ACT_GLASS_BLUR_BASE: ActionId = 2_900;
+pub const ACT_GLASS_TRANSPARENCY: ActionId = 2_903;
+pub const ACT_GLASS_SHINE: ActionId = 2_904;
+pub const ACT_FDA_HIDE: ActionId = 2_905;
 pub const ACT_BACKUP_SELECT_BASE: ActionId = 2_200;
 pub const ACT_BACKUP_TEST_BASE: ActionId = 2_300;
 pub const ACT_BACKUP_DELETE_BASE: ActionId = 2_400;
@@ -197,6 +212,8 @@ mod tests {
         ("backup delete", ACT_BACKUP_DELETE_BASE, SLOTS),
         ("backup restore", ACT_BACKUP_RESTORE_BASE, SLOTS),
         ("files sort", ACT_FILES_SORT_BASE, 3),
+        ("theme", ACT_THEME_BASE, 3),
+        ("glass blur", ACT_GLASS_BLUR_BASE, 3),
         ("growth", ACT_GROWTH_BASE, SLOTS),
         ("exclude remove", ACT_EXCLUDE_REMOVE_BASE, SLOTS),
         ("toast", ACT_TOAST_BASE, SLOTS),
@@ -236,6 +253,13 @@ mod tests {
         ("explorer backup", ACT_EXPLORER_BACKUP),
         ("explorer offload", ACT_EXPLORER_OFFLOAD),
         ("backup pick local", ACT_BACKUP_PICK_LOCAL),
+        ("explorer copy file", ACT_EXPLORER_COPY_FILE),
+        ("copy done", ACT_COPY_DONE),
+        ("copy failed", ACT_COPY_FAILED),
+        ("dragged out", ACT_DRAGGED_OUT),
+        ("glass transparency", ACT_GLASS_TRANSPARENCY),
+        ("glass shine", ACT_GLASS_SHINE),
+        ("hide access banner", ACT_FDA_HIDE),
     ];
 
     #[test]

@@ -67,6 +67,15 @@ impl BackupTarget {
         }
     }
 
+    /// The password or secret key, for targets that have one.
+    pub fn secret_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::S3Compatible { secret_key, .. } => Some(secret_key),
+            Self::WebDav { password, .. } => Some(password),
+            Self::LocalFolder { .. } | Self::Rclone { .. } => None,
+        }
+    }
+
     /// True if this target stores plain files on a reachable filesystem path (supports 1-click restore).
     pub fn is_local(&self) -> bool {
         matches!(self, Self::LocalFolder { .. })
@@ -112,6 +121,7 @@ pub struct BackupRecord {
     pub compressed: bool,
     pub offloaded: bool,
     pub created_unix: i64,
+    /// The backup is a path on this computer. Otherwise its target is needed to restore it.
     pub can_restore_local: bool,
 }
 

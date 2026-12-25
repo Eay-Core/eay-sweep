@@ -1,8 +1,11 @@
 //! Scans a workspace folder for Git repositories, idle age, and regenerable build folders.
 
+use crate::scanner::disk_size;
 use rayon::prelude::*;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use sweep_domain::entities::repo::{GitRepoEntry, RepoArtifact};
 use sweep_domain::services::junk::{Markers, classify_dir};
@@ -165,21 +168,31 @@ fn collect_artifacts(dir: &Path, depth: usize, out: &mut Vec<RepoArtifact>) {
     }
 }
 
+/// Bytes `root` occupies on disk, counted like the scanner does. Safe to call from rayon
+/// tasks: jwalk gives up when the thread pool is busy, which read as an empty folder.
 pub(crate) fn dir_size(root: &Path) -> u64 {
+    size_under(root, &Mutex::new(HashSet::new()))
+}
+
+fn size_under(dir: &Path, seen: &Mutex<HashSet<(u64, u64)>>) -> u64 {
+    let Ok(read) = fs::read_dir(dir) else {
+        return 0;
+    };
     let mut total = 0u64;
-    for entry in jwalk::WalkDir::new(root)
-        .skip_hidden(false)
-        .follow_links(false)
-        .into_iter()
-        .flatten()
-    {
-        if entry.file_type().is_file()
+    let mut subdirs = Vec::new();
+    for entry in read.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            subdirs.push(entry.path());
+        } else if kind.is_file()
             && let Ok(meta) = entry.metadata()
         {
-            total = total.saturating_add(meta.len());
+            total += disk_size(&meta, seen);
         }
     }
-    total
+    total + subdirs.par_iter().map(|d| size_under(d, seen)).sum::<u64>()
 }
 
 #[cfg(test)]
@@ -207,5 +220,23 @@ mod tests {
         assert_eq!(repos[0].artifacts.len(), 1);
         assert_eq!(repos[0].artifacts[0].label, "Rust target/");
         assert!(repos[0].artifacts[0].bytes >= 4096);
+    }
+
+    #[test]
+    fn sizes_folders_from_inside_a_busy_thread_pool() {
+        let base = std::env::temp_dir().join(format!("sweep-dir-size-{}", uuid::Uuid::new_v4()));
+        let dirs: Vec<_> = (0..64).map(|i| base.join(i.to_string())).collect();
+        for d in &dirs {
+            fs::create_dir_all(d.join("sub")).unwrap();
+            fs::write(d.join("sub/a"), vec![1u8; 8192]).unwrap();
+            fs::hard_link(d.join("sub/a"), d.join("b")).unwrap();
+        }
+        let sizes: Vec<u64> = dirs.par_iter().map(|d| dir_size(d)).collect();
+        let _ = fs::remove_dir_all(&base);
+
+        assert!(sizes.iter().all(|s| *s >= 8192), "{sizes:?}");
+        // The second name of a hard-linked file takes no extra space.
+        #[cfg(unix)]
+        assert!(sizes.iter().all(|s| *s < 16384), "{sizes:?}");
     }
 }

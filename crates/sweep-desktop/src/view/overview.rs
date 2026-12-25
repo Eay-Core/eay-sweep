@@ -1,10 +1,10 @@
 use super::icons;
-use super::kit::{self, ListRow};
+use super::kit;
 use super::{fda_banner, plural, rel};
 use crate::*;
 use eayui_components::{
-    Button, ButtonVariant, Chart, ChartKind, ChartPoint, ChipItem, Chips, ControlSize, Icon,
-    IconKind, ItemGroup, TreemapCanvas, TreemapItem, TreemapTone, ui,
+    BarList, BarListItem, BarPlacement, Button, ButtonVariant, Chart, ChartKind, ChartPoint,
+    ChipItem, Chips, ControlSize, Icon, IconKind, TreemapCanvas, TreemapItem, TreemapTone, ui,
 };
 use eayui_core::{EayTheme, NodeId, UiArena};
 use sweep_domain::entities::scan_report::ScanReport;
@@ -26,8 +26,7 @@ const TONES: [TreemapTone; 6] = [
 
 /// Stats, treemap of the root's children, ranked list, and file type / language breakdown.
 pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let avail =
-        (arena.viewport_width - super::SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg).max(320.0);
+    let avail = super::page_width(arena, t).max(320.0);
     let wide = avail >= 900.0;
     let map_card_w = if wide { avail * 0.62 } else { avail };
     let treemap_h = (arena.viewport_height * 0.44).clamp(320.0, 520.0);
@@ -38,7 +37,8 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
     };
 
     let stats = super::overview_stats::view(app, r, arena, t);
-    let treemap = treemap(r, map_card_w, treemap_h, arena, t);
+    let places = super::ring::places(app, r);
+    let treemap = treemap(r, &places, app.dark_mode, map_card_w, treemap_h, arena, t);
     let list = biggest(r, list_rows, arena, t);
     let body = if wide {
         ui!(arena, t =>
@@ -65,7 +65,13 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
             plural(r.unreadable_count, "folder"),
             sample.join(", "),
         );
-        fda_banner(arena, t, &msg)
+        // With access, these are folders that only the system may open.
+        if cfg!(target_os = "macos")
+            && (app.prefs.hide_access_banner || crate::full_disk_access())
+        {
+            return ui!(arena, t => Text(msg, size: t.type_scale.caption, color: t.colors.text_muted));
+        }
+        fda_banner(arena, t, &msg, true)
     });
     ui!(arena, t =>
         Column(w_full, gap: t.space.md, children: [
@@ -78,7 +84,15 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
     )
 }
 
-fn treemap(r: &ScanReport, card_w: f32, map_h: f32, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+fn treemap(
+    r: &ScanReport,
+    places: &[(PathBuf, u64)],
+    dark: bool,
+    card_w: f32,
+    map_h: f32,
+    arena: &mut UiArena,
+    t: &EayTheme,
+) -> NodeId {
     let map_w = card_w - 2.0 * CARD_PAD;
     let c = &t.colors;
     let is_library = |p: &std::path::Path| p.file_name().is_some_and(|n| n == "Library");
@@ -109,11 +123,16 @@ fn treemap(r: &ScanReport, card_w: f32, map_h: f32, arena: &mut UiArena, t: &Eay
             } else {
                 TONES[i % TONES.len()]
             };
-            TreemapItem::new(name.as_str(), s.bytes as f64)
+            let item = TreemapItem::new(name.as_str(), s.bytes as f64)
                 .value_label(val.as_str())
                 .delta(pct.as_str())
                 .tone(tone)
-                .on_click(msg(ACT_DRILL_BASE + i as u64))
+                .on_click(msg(ACT_DRILL_BASE + i as u64));
+            // The same colour as in the ring above.
+            match places.iter().position(|(p, _)| *p == s.path) {
+                Some(place) => item.color(super::ring::colour(place, dark)),
+                None => item,
+            }
         })
         .collect();
     let body = ui!(arena, t =>
@@ -134,39 +153,29 @@ fn treemap(r: &ScanReport, card_w: f32, map_h: f32, arena: &mut UiArena, t: &Eay
         t,
         card_w,
         "Space by item",
-        "Click a block to open that folder.",
+        "Click a block to open it.",
         body,
     )
 }
 
-/// Largest children as clickable rows; folders drill in.
-fn biggest(r: &ScanReport, limit: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {
-    let c = &t.colors;
-    let total = r.total_bytes.max(1) as f32;
-    let mut rows = Vec::new();
-    for (i, s) in r.children.iter().take(limit).enumerate() {
-        // Big files are in largest_files; anything else at this level is a folder.
-        let is_file = r.largest_files.iter().any(|f| f.path == s.path);
-        let name = rel(r, &s.path);
-        let share = format!("{:.1}% of this folder", s.bytes as f32 / total * 100.0);
-        let mut trailing = vec![kit::amount(arena, t, format_bytes(s.bytes))];
-        if !is_file {
-            trailing.push(
-                ui!(arena, t => Icon(IconKind::ChevronRight, size: 14.0, color: c.text_muted)),
-            );
-        }
-        let (icon, tint) = if is_file {
-            icons::file_icon(&s.path)
+/// Largest children with their share: a folder opens, a file is shown in the Explorer.
+pub fn biggest(r: &ScanReport, limit: usize, arena: &mut UiArena, t: &EayTheme) -> NodeId {
+    let rows = r.children.iter().take(limit).map(|s| {
+        let icon = if s.is_file {
+            icons::file_icon(&s.path).0
         } else {
-            (IconKind::Folder, None)
+            IconKind::Folder
         };
-        let mut row = ListRow::new(icon, &name, &share);
-        row.tint = tint;
-        row.trailing = trailing;
-        row.on_click = (!is_file).then_some(ACT_DRILL_BASE + i as u64);
-        rows.push(row.build(arena, t));
-    }
-    let list = ItemGroup::new(rows).gap(2.0).build(arena, t);
+        BarListItem::new(rel(r, &s.path), s.bytes as f64)
+            .icon(icon)
+            .value(format_bytes(s.bytes))
+    });
+    let list = BarList::new(rows)
+        .total(r.total_bytes.max(1) as f64)
+        .percent(true)
+        .placement(BarPlacement::Behind)
+        .on_select(|i| msg(ACT_DRILL_BASE + i as u64))
+        .build(arena, t);
     let all = ui!(arena, t =>
         Button("All files", variant: ButtonVariant::Ghost, size: ControlSize::Sm, on_click: msg(ACT_PAGE_BASE + PAGE_FILES as u64))
     );
@@ -257,7 +266,7 @@ fn breakdown(
         arena,
         t,
         "File types",
-        "Switch between Donut, Pie, Radial, and Bar views (MB).",
+        "What kind of files take the space.",
         Some(switcher),
         types_body,
     );

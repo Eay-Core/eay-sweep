@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub struct SizedPath {
     pub path: PathBuf,
     pub bytes: u64,
+    /// Reports saved by older versions lack it.
+    #[serde(default)]
+    pub is_file: bool,
 }
 
 /// A regenerable cache / build-artifact directory found during a scan.

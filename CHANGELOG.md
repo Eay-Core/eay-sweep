@@ -5,12 +5,50 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Added
 
 - AI plan requests name the app (`x-eay-app`), so eay-core can report usage per app.
+- **Drop a folder** on the window to scan it. Dropping a file scans the folder it is in.
+- **Drag a row out of the Explorer** to copy that file or folder to another app, or use **Copy** and **Copy path** in the Inspector.
+- **Appearance** (Preferences): follow the system, or always light or dark. The choice is remembered.
+- **Backgrounds** (Preferences): Plain, Graphite, Amber, Ocean, Aurora, Forest, Dusk or Rose, each for light and dark. **Glass** lets the background show through the sidebar, the top bar and the cards, and on macOS the blurred desktop through the whole window, title bar included. Its transparency, blur and edge shine can be set, or it can be turned off.
+- Shortcuts: `Cmd/Ctrl+R` scans again, `Cmd/Ctrl+O` chooses a folder. The search also finds Backup and Preferences.
+- **App caches on macOS** (Junk): the caches of apps and browsers in `~/Library/Caches`, and more caches of Electron apps. Those of apps that are open are left out, with a message to quit them first. Apple's own caches and Android Studio's Local History are never listed.
+- **Uninstaller finds more:** containers, group containers, scripts, login agents, helper files and company folders such as `Google/Chrome`, and apps one folder down in Applications. The question before removing names the biggest folders.
+- **A scan shows what it finds while it runs:** a ring of the biggest folders with the total in the middle. When the scan ends it moves to the Overview, where the map below uses the same colours.
+- **Restore from the cloud:** backups on S3, WebDAV and rclone can be restored with one click, like those on a drive. The download is checked before anything is put back.
+
+### Changed
+
+- Upgraded `eayui` from `0.22.0` to `0.25.0`.
+- **Biggest items** on the Overview and the Storage map is a ranked list. Click a folder to open it, or a file to see it in the Explorer.
+- Git repos, Dev & AI caches, Uninstaller and Processes show ranked lists with real sizes instead of charts in MB.
+- The top bar shows the whole path, long file names are cut in the middle so the extension stays readable, and texts are plainer.
+- The Overview lists drives only when there is more than one. The sidebar still shows them all.
+- **Calmer scan screens:** the count stands still while it goes up, a curve shows the speed, and nothing spins or flashes. The app needs about a third of the processor time it took to draw them.
+- Scrollbars are thin lines that widen under the pointer.
 
 ### Fixed
 
+- **Uninstaller showed many apps as a few KB:** the size of the app itself was often read as 0.
+- **Hard links were counted twice** in the Explorer, Git repos and Dev & AI caches, so they showed more than the Overview. The file index is rebuilt once after the update.
+- Files such as `Cargo.lock` had a folder icon in the list of biggest items.
+- Pages left an empty strip on the right when the sidebar was collapsed.
+- The sidebar could not be scrolled in a low window, so its last entries and the footer were out of reach.
+- **Confirmation dialogs did not show their text**, such as how many files move to the Trash and their size.
+- **"Full Disk Access needed" stayed after access was given:** the banner now only shows without access. Folders that only the system may open are a small note, and a saved scan is read again when a folder it could not read opens now. "Don't show again" hides the banner for good.
+- **Uninstaller:** Safari, a part of macOS, was offered for removal. The data of an app went to the Trash even when the app itself could not be moved. Apps that ship a binary `Info.plist`, such as Spotify and Xcode, were missing most of their leftovers. An app that is open has to be quit first, and files that two installed apps share are left alone.
+- Cleaning while the folder was being scanned did nothing without a message.
+- **A cloud backup could replace another one:** folders with the same name were stored under one name on S3, WebDAV and rclone, so the later backup overwrote the earlier. Each backup now has its own name.
+- **Big uploads failed after 10 minutes.** They now only stop when nothing moves for 5 minutes.
+- **Passwords of backup targets** are kept in the macOS Keychain or the Windows Credential Manager instead of a readable file (on Linux, in a file only you can read), and other programs can no longer see them during an upload.
+- **Backups of folders to a drive** are compared by content, not only by size, and keep symbolic links, which were left out without a message. On drives that can't hold links the app says to turn on Compress.
+- WebDAV uploads failed for names with spaces, and Offload now checks the size on the server before the original goes to the Trash.
+- Opening the Trash no longer reports "Scan complete".
+- The macOS icon had white corners and was larger than other icons in the Dock.
+- Opening a folder inside one that was just scanned read it from the disk again. Big folders now open from the scan above them, also after a restart.
 - **Install & Restart on macOS** opened the old version again, without an error, when the app was started from the Downloads folder. It now says to move the app to Applications first, and removes the old version only once the new one is in place.
 
 ## [0.4.0] - 2026-12-23
@@ -145,7 +183,8 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.0...v0.2.1

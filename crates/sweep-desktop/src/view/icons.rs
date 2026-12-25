@@ -154,8 +154,9 @@ pub fn junk_icon(kind: JunkKind) -> (IconKind, Rgba) {
             (IconKind::Python, Rgba::hex(0x3776AB))
         }
         JunkKind::GoCache => (IconKind::GoLang, Rgba::hex(0x00ADD8)),
-        JunkKind::HomebrewCache => (IconKind::Apple, Rgba::hex(0xA3A3A3)),
-        JunkKind::WindowsTemp | JunkKind::WindowsCrashDumps | JunkKind::WindowsBrowserCache => {
+        JunkKind::HomebrewCache | JunkKind::AppCache => (IconKind::Apple, Rgba::hex(0xA3A3A3)),
+        JunkKind::WindowsBrowserCache => (IconKind::Globe, Rgba::hex(0x94A3B8)),
+        JunkKind::WindowsTemp | JunkKind::WindowsCrashDumps => {
             (IconKind::Microsoft, Rgba::hex(0x00A4EF))
         }
         JunkKind::OtherBuild => (IconKind::FolderCode, Rgba::hex(0x94A3B8)),

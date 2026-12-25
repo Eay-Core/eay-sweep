@@ -69,6 +69,24 @@ impl CleanJunkUseCase {
         }
         Ok(outcome)
     }
+
+    /// Like [`Self::execute`] for an app and its `leftovers`, which stay when the app does.
+    pub async fn uninstall(
+        &self,
+        app: &TrashItem,
+        leftovers: &[TrashItem],
+    ) -> Result<CleanOutcome, AppError> {
+        SafetyGuard::validate_plan(&plan_trash(leftovers))?;
+        let mut outcome = self.execute(std::slice::from_ref(app)).await?;
+        if !outcome.failed.is_empty() {
+            return Ok(outcome);
+        }
+        let rest = self.execute(leftovers).await?;
+        outcome.trashed.extend(rest.trashed);
+        outcome.failed.extend(rest.failed);
+        outcome.reclaimed_bytes += rest.reclaimed_bytes;
+        Ok(outcome)
+    }
 }
 
 /// Builds a Trash-only [`ActionPlan`] for the given items.
@@ -150,6 +168,18 @@ mod tests {
         );
         assert_eq!(out.reclaimed_bytes, 40);
         assert_eq!(out.failed.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_app_that_stays_keeps_its_data() {
+        let exec = Arc::new(FakeExecutor::default());
+        let uc = CleanJunkUseCase::new(exec.clone());
+        let data = [junk("/Users/a/data", 5)];
+        let stays = uc.uninstall(&junk("/Apps/locked", 9), &data).await.unwrap();
+        assert_eq!(stays.failed.len(), 1);
+        assert!(exec.executed.lock().unwrap().is_empty());
+        let out = uc.uninstall(&junk("/Apps/x", 9), &data).await.unwrap();
+        assert_eq!((out.trashed.len(), out.reclaimed_bytes), (2, 14));
     }
 
     #[tokio::test]

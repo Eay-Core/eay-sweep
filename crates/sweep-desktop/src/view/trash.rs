@@ -41,6 +41,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             arena,
             t,
             "macOS keeps the Trash private, so its size can't be shown yet. You can still empty it: Finder does the deleting.",
+            false,
         ),
         RootState::Ready { report, .. } if report.total_bytes == 0 => kit::empty(
             arena,
@@ -53,7 +54,7 @@ pub fn view(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
         RootState::Ready { report, .. } => {
             let mut rows = Vec::new();
             for item in report.children.iter().take(ITEMS) {
-                let is_file = report.largest_files.iter().any(|f| f.path == item.path);
+                let is_file = item.is_file;
                 let name = rel(report, &item.path);
                 let mut row = ListRow::new(
                     if is_file {

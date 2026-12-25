@@ -3,207 +3,187 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>eay-sweep — Desktop storage instrument</title>
-  <meta name="description" content="Pure-Rust desktop storage manager for macOS, Windows, and Linux: fast scans, global search, Explorer, junk cleanup, BLAKE3 duplicates, and S3/cloud offload." />
-  <meta property="og:title" content="eay-sweep — Reclaim disk space without guessing." />
-  <meta property="og:description" content="Fast, read-only-first disk analyzer, cleaner, deduplicator, and cloud offload instrument built in Rust." />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0b0b0c" />
+  <title>eay-sweep: see what fills your disk, and clean it safely</title>
+  <meta name="description" content="Free storage manager for macOS, Windows and Linux. See what fills your disk, clear junk and duplicates, back up cold files, and undo what you cleaned." />
+  <link rel="canonical" href="https://eay-core.github.io/eay-sweep/" />
+  <meta property="og:title" content="eay-sweep: reclaim disk space without guessing" />
+  <meta property="og:description" content="See what fills your disk, clear what can be rebuilt, and undo it if you change your mind." />
   <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://eay-core.github.io/eay-sweep/" />
+  <meta property="og:image" content="https://eay-core.github.io/eay-sweep/assets/og.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/png" href="assets/eay-sweep-mark.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="preload" href="assets/fonts/Geist-SemiBold.woff" as="font" type="font/woff" crossorigin />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <a class="skip" href="#top">Skip to content</a>
   <header class="topbar">
     <div class="topbar-inner wrap">
       <a class="brand" href="#top">
-        <img src="assets/eay-sweep-mark.png" width="24" height="24" alt="eay-sweep mark" />
+        <img src="assets/eay-sweep-mark.png" width="28" height="28" alt="" />
         <span>eay-sweep</span>
-        <span class="brand-ver" id="nav-ver">v0.3.0</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a href="#capabilities">Capabilities</a>
-        <a href="#downloads">Downloads</a>
+        <a href="#capabilities">Features</a>
         <a href="#safety">Safety</a>
-        <a href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">Source</a>
-        <a class="btn btn-primary" href="#downloads">Download</a>
+        <a href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn btn-quiet" href="#downloads">Download</a>
       </nav>
     </div>
   </header>
 
   <main id="top">
     <section class="hero wrap">
-      <div class="hero-left">
-        <p class="hero-kicker">Eay-Core · Pure Rust · macOS / Windows / Linux</p>
+      <div class="hero-text">
         <h1>Reclaim disk space without guessing.</h1>
-        <p class="hero-copy">
-          Scan drives in parallel, search any file with <code>Cmd+K</code>, inspect folders with
-          true recursive sizes, verify BLAKE3 duplicates, and offload cold archives to S3 or external
-          drives before anything moves to Trash.
-        </p>
-        <div class="hero-cta">
-          <a class="btn btn-lg btn-accent" id="primary-download" href="https://github.com/Eay-Core/eay-sweep/releases/latest">
-            <span id="primary-download-label">Download latest</span>
-          </a>
-          <a class="btn btn-lg btn-quiet" href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">
-            GitHub repository →
-          </a>
-        </div>
-        <div class="spec-strip">
-          <span><strong>macOS</strong> Developer ID signed &amp; notarized</span>
-          <span><strong>Windows</strong> Inno Setup per-user</span>
-          <span><strong>License</strong> MIT</span>
+        <p class="lead">See what fills your disk, clear what can be rebuilt, and undo it if you change your mind.</p>
+        <div class="actions">
+          <a class="btn btn-lg btn-accent" id="primary-download" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download</a>
+          <a class="btn btn-lg btn-quiet" href="https://github.com/Eay-Core/eay-sweep" target="_blank" rel="noreferrer">View on GitHub</a>
         </div>
       </div>
 
-      <div class="hero-rig">
-        <figure class="ascii-figure">
-          <div class="ascii-head">
-            <span class="ascii-label"><span class="ascii-dot" id="ascii-status-dot"></span>Fig 01 · 3D disk sweep</span>
-            <span class="ascii-hint">drag to orbit · ← →</span>
+      <figure class="disk">
+        <canvas id="ascii-disk-canvas" tabindex="0" role="img" aria-label="A hard disk drawn in text characters, being scanned and cleaned. Drag to turn it."></canvas>
+        <div class="disk-controls">
+          <div class="stages" role="group" aria-label="What the disk shows">
+            <button class="rig-tab active" aria-pressed="true" data-stage="0">Scan</button>
+            <button class="rig-tab" aria-pressed="false" data-stage="1">Find</button>
+            <button class="rig-tab" aria-pressed="false" data-stage="2">Clean</button>
+            <button class="rig-tab" aria-pressed="false" data-stage="3">Back up</button>
           </div>
-          <canvas id="ascii-disk-canvas" aria-label="Interactive 3D ASCII hard disk showing scanning, junk detection, cleanup, and verification"></canvas>
-          <div class="ascii-telemetry" aria-hidden="true">
-            <div class="ascii-telemetry-row">
-              <span id="ascii-metric-left">INDEXING 12,400 ENTRIES</span>
-              <span id="ascii-metric-right">64k entries/s · read-only</span>
-            </div>
-            <div class="ascii-progress-track"><div class="ascii-progress-bar" id="ascii-progress-bar"></div></div>
-          </div>
-          <div class="rig-controls" role="tablist" aria-label="Sweep stages">
-            <button class="rig-tab active" role="tab" aria-selected="true" data-stage="0">01 Scan</button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="1">02 Junk</button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="2">03 Clean</button>
-            <button class="rig-tab" role="tab" aria-selected="false" data-stage="3">04 Vault</button>
-          </div>
-          <figcaption class="iso-caption" id="rig-caption">
-            Parallel scan walks folders read-only, recording sizes, file types, languages, and live peak throughput without touching disk.
-          </figcaption>
-        </figure>
+          <button class="rig-tab" id="disk-pause">Pause</button>
+        </div>
+        <figcaption id="rig-caption">Every folder is read in parallel. Nothing on the disk changes.</figcaption>
+      </figure>
+    </section>
+
+    <section class="tour wrap" aria-labelledby="tour-title">
+      <h2 id="tour-title">Look first, then clean.</h2>
+      <div class="tour-bar">
+        <div class="seg" role="tablist" aria-label="Pages of the app" id="tour-tabs">
+          <button role="tab" id="tab-overview" aria-controls="tour-panel" aria-selected="true" data-shot="overview">Overview</button>
+          <button role="tab" id="tab-explorer" aria-controls="tour-panel" aria-selected="false" tabindex="-1" data-shot="explorer">Explorer</button>
+          <button role="tab" id="tab-junk" aria-controls="tour-panel" aria-selected="false" tabindex="-1" data-shot="junk">Junk</button>
+          <button role="tab" id="tab-duplicates" aria-controls="tour-panel" aria-selected="false" tabindex="-1" data-shot="duplicates">Duplicates</button>
+        </div>
+        <div class="seg" role="group" aria-label="Theme of the app" id="tour-theme">
+          <button aria-pressed="true" data-theme="dark">Dark</button>
+          <button aria-pressed="false" data-theme="light">Light</button>
+        </div>
       </div>
+      <div id="tour-panel" role="tabpanel" aria-labelledby="tab-overview">
+        <img class="shot" id="tour-shot" src="assets/app/overview-dark.webp" width="2000" height="1375" alt="The Overview of a home folder: 193.4 GB used, 51.3 GB of it reclaimable, with a map of the biggest folders." />
+        <p class="tour-note" id="tour-note">The whole folder at a glance: which files, which folders, and how much you can clear. Click a block to go inside.</p>
+      </div>
+      <p class="fine">Pictures show made-up files.</p>
     </section>
 
     <section id="capabilities" class="band wrap">
-      <div class="band-head">
-        <span class="band-label">Capabilities</span>
-        <h2>Built like a bench tool, not a nagware cleaner.</h2>
+      <h2>One app for the whole cleanup.</h2>
+      <div class="cells">
+        <article class="cell cell-search">
+          <h3>Find any file with <kbd>⌘K</kbd></h3>
+          <p>Search by name, type and size. This one lists every <code>.mov</code> over 1 GB.</p>
+          <img src="assets/app/search.webp" width="1356" height="550" loading="lazy" alt="Search for ext:mov over 1 GB, with four videos found." />
+        </article>
+        <article class="cell cell-junk">
+          <p class="big">28</p>
+          <h3>kinds of junk, known by name</h3>
+          <p><code>node_modules</code>, Rust <code>target</code>, Xcode DerivedData, Gradle, Python virtualenvs, Homebrew downloads and more. Docker and AI models have a page of their own.</p>
+        </article>
+        <article class="cell cell-plan">
+          <h3>Tidy up with a plan you approve</h3>
+          <p>Smart tidy sorts loose files by type, without a network. With your own <code>eay-core</code>, AI follows your instruction. You see every step before a file moves.</p>
+          <p>AI agents can look around too, through the MCP server. For now you build it from source:</p>
+          <pre tabindex="0"><code>cargo install --git https://github.com/Eay-Core/eay-sweep sweep-mcp</code></pre>
+        </article>
+        <article class="cell cell-backup">
+          <h3>Move cold files off the disk</h3>
+          <p>Send them to an external drive, S3-compatible storage, WebDAV or rclone. The local copy goes to the Trash only after the checksum matches.</p>
+          <img src="assets/app/backup.webp" width="1040" height="490" loading="lazy" alt="Backup setup with a choice of local drive, S3-compatible, WebDAV and rclone." />
+        </article>
       </div>
-      <div class="ledger">
-        <div class="ledger-row">
-          <div class="ledger-name">Global Search</div>
-          <p class="ledger-desc">Press <code>Cmd+K</code> to query the persistent file index alongside pages and actions. Reveal in file manager or copy path directly from any result row.</p>
-          <div class="ledger-spec">ext:dmg &gt;100mb is:dir</div>
+
+      <dl class="also">
+        <div><dt>Uninstaller</dt><dd>Removes an app with the files it left elsewhere.</dd></div>
+        <div><dt>Git repos</dt><dd>Clears build output of projects you stopped working on.</dd></div>
+        <div><dt>What changed</dt><dd>Shows which folders grew since an earlier scan.</dd></div>
+        <div><dt>Drag and drop</dt><dd>Drop a folder to scan it, or drag files out to copy them.</dd></div>
+        <div><dt>Largest files</dt><dd>Filters by size, age and type, and exports to CSV.</dd></div>
+        <div><dt>Processes and ports</dt><dd>Lists what uses your memory and what listens on a port.</dd></div>
+      </dl>
+    </section>
+
+    <section id="safety" class="band wrap safety">
+      <h2>Nothing goes until you say so.</h2>
+      <dl>
+        <div>
+          <dt>Scanning only reads</dt>
+          <dd>Cleaning starts after you pick the items and confirm.</dd>
         </div>
-        <div class="ledger-row">
-          <div class="ledger-name">Explorer &amp; Treemap</div>
-          <p class="ledger-desc">Browse folders with recursive bottom-up sizes, percentage bars, keyboard navigation (<code>↑↓</code> / <code>Enter</code>), breadcrumb switching, and a right-hand Inspector.</p>
-          <div class="ledger-spec">GPU TreemapCanvas</div>
+        <div>
+          <dt>Trash first, then Undo</dt>
+          <dd>Items go to your system's Trash. Until you empty it, History puts them back where they were and never overwrites a file.</dd>
         </div>
-        <div class="ledger-row">
-          <div class="ledger-name">Junk &amp; Dev Caches</div>
-          <p class="ledger-desc">Detects <code>node_modules</code>, Rust <code>target/</code>, Gradle, Python venvs, Xcode DerivedData, Docker build cache, AI models, and live Windows Temp contents.</p>
-          <div class="ledger-spec">25 signatures · Trash-first</div>
+        <div>
+          <dt>Some folders are off limits</dt>
+          <dd>System folders and keys, such as <code>.ssh</code>, <code>.aws</code> and Keychains, are always refused. Add your own folders to the list in Preferences.</dd>
         </div>
-        <div class="ledger-row">
-          <div class="ledger-name">Deduplication</div>
-          <p class="ledger-desc">Three-stage pipeline compares exact byte size, first 8 KB hash, and full BLAKE3 digest with cached fingerprints in <code>hash_cache.json</code>. Smart Select never marks the last copy.</p>
-          <div class="ledger-spec">BLAKE3 · Smart Select</div>
+        <div>
+          <dt>No account, no tracking</dt>
+          <dd>The app goes online to check for updates, to reach backups you set up, and to use <code>eay-core</code> if you have it.</dd>
         </div>
-        <div class="ledger-row">
-          <div class="ledger-name">Cloud Backup &amp; Offload</div>
-          <p class="ledger-desc">Archive and copy or offload cold folders to external drives, AWS S3, Cloudflare R2, MinIO, Backblaze B2, WebDAV, or any configured <code>rclone</code> remote. Verifies checksum before Trash.</p>
-          <div class="ledger-spec">SigV4 · .tar.gz · Restore</div>
-        </div>
-        <div class="ledger-row">
-          <div class="ledger-name">AI Organize &amp; MCP</div>
-          <p class="ledger-desc">Draft dry-run <code>ActionPlan</code> tidy workflows offline with Smart Local Rules or via <code>eay-core</code> with EXIF photo dates. Includes stdio server <code>eay-sweep-mcp</code>.</p>
-          <div class="ledger-spec">10 MCP tools · Dry-run</div>
-        </div>
-      </div>
+      </dl>
     </section>
 
     <section id="downloads" class="band wrap">
-      <div class="band-head">
-        <span class="band-label">Downloads</span>
-        <h2>Native binaries with SHA-256 verified auto-updates.</h2>
-      </div>
+      <h2>Download eay-sweep</h2>
+      <p class="lead">Free and open source under the MIT license. The latest version is <span id="latest-version">v0.5.0</span>.</p>
       <div class="dl-grid">
-        <article class="dl-cell" data-os="macos">
-          <div class="dl-top">
-            <span class="dl-os">macOS</span>
-            <span class="dl-tag ok">Notarized</span>
-          </div>
-          <div class="dl-arch">arm64 · macOS 12+</div>
-          <p class="dl-note">Signed with Apple Developer ID and notarized. Full Disk Access survives updates.</p>
-          <div class="dl-actions">
-            <a class="btn btn-primary" id="dl-macos" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .zip</a>
+        <article class="dl-cell recommended" data-os="macos">
+          <h3>macOS</h3>
+          <p>Apple silicon, macOS 12 or later. Signed and notarized. Allow Full Disk Access in System Settings to include the Trash and Mail.</p>
+          <div class="actions">
+            <a class="btn btn-lg" id="dl-macos" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .zip</a>
           </div>
         </article>
         <article class="dl-cell" data-os="windows">
-          <div class="dl-top">
-            <span class="dl-os">Windows</span>
-            <span class="dl-tag ok">Installer</span>
-          </div>
-          <div class="dl-arch">x86_64 · Windows 10 / 11</div>
-          <p class="dl-note">Per-user Inno Setup installer (no admin prompt) supporting silent in-app upgrades and Recycle Bin integration.</p>
-          <div class="dl-actions">
-            <a class="btn btn-primary" id="dl-windows-setup" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download setup.exe</a>
-            <a class="btn btn-quiet" id="dl-windows-zip" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Portable .zip</a>
+          <h3>Windows</h3>
+          <p>64-bit Windows 10 or 11. Installs without admin rights. It is not signed yet, so SmartScreen may warn you.</p>
+          <div class="actions">
+            <a class="btn btn-lg" id="dl-windows-setup" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download installer</a>
+            <a class="btn btn-lg btn-quiet" id="dl-windows-zip" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Portable .zip</a>
           </div>
         </article>
         <article class="dl-cell" data-os="linux">
-          <div class="dl-top">
-            <span class="dl-os">Linux</span>
-            <span class="dl-tag">x64</span>
-          </div>
-          <div class="dl-arch">x86_64 · Tarball</div>
-          <p class="dl-note">Standalone binary with Freedesktop Trash support and atomic binary replacement on update.</p>
-          <div class="dl-actions">
-            <a class="btn btn-primary" id="dl-linux" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .tar.gz</a>
+          <h3>Linux</h3>
+          <p>64-bit x86. Unpack it and run <code>eay-sweep</code>.</p>
+          <div class="actions">
+            <a class="btn btn-lg" id="dl-linux" href="https://github.com/Eay-Core/eay-sweep/releases/latest">Download .tar.gz</a>
           </div>
         </article>
       </div>
-      <div class="verify-row">
-        <span>Verify any release asset</span>
-        <code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code>
+      <div class="verify">
+        <p>To check a download, put <a href="https://github.com/Eay-Core/eay-sweep/releases/latest" target="_blank" rel="noreferrer">SHA256SUMS.txt</a> next to it and run:</p>
+        <pre tabindex="0"><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code></pre>
       </div>
-    </section>
-
-    <section id="safety" class="band wrap">
-      <div class="band-head">
-        <span class="band-label">Safety</span>
-        <h2>Read-only until you confirm.</h2>
-      </div>
-      <dl class="safety-grid">
-        <div class="safety-item">
-          <dt>SafetyGuard</dt>
-          <dd>Hardcoded blocklist refuses OS system trees and credential folders (<code>.ssh</code>, <code>.gnupg</code>, <code>.aws</code>, <code>.kube</code>, Keychains).</dd>
-        </div>
-        <div class="safety-item">
-          <dt>Trash-first &amp; Undo</dt>
-          <dd>Every cleanup moves items to the native OS Trash with location logged in <code>history.json</code> for 1-click non-overwriting Undo.</dd>
-        </div>
-        <div class="safety-item">
-          <dt>Verify-before-trash</dt>
-          <dd>Cloud Offload never moves local files to Trash until upload and BLAKE3 verification succeed.</dd>
-        </div>
-        <div class="safety-item">
-          <dt>Zero telemetry</dt>
-          <dd>No analytics, no accounts, no cloud relay. Network calls happen only for update checks, S3/WebDAV backups, or your local <code>eay-core</code>.</dd>
-        </div>
-      </dl>
     </section>
   </main>
 
   <footer class="footer wrap">
-    <span>eay-sweep · Eay-Core · MIT</span>
-    <div class="footer-links">
+    <span>eay-sweep by Eay-Core</span>
+    <nav class="footer-links" aria-label="Project">
       <a href="https://github.com/Eay-Core/eay-sweep/releases" target="_blank" rel="noreferrer">Releases</a>
       <a href="https://github.com/Eay-Core/eay-sweep/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
       <a href="https://github.com/Eay-Core/eay-sweep/issues" target="_blank" rel="noreferrer">Issues</a>
       <a href="https://github.com/Eay-Core" target="_blank" rel="noreferrer">Eay-Core</a>
-    </div>
+    </nav>
   </footer>
 
   <script src="ascii-disk.js"></script>

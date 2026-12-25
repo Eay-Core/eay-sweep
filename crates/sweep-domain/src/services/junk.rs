@@ -31,14 +31,17 @@ pub enum JunkKind {
     ComposerCache,
     HomebrewCache,
     CocoaPodsCache,
+    /// `~/Library/Caches/<app>` on macOS.
+    AppCache,
     WindowsTemp,
     WindowsCrashDumps,
+    /// GPU, code and page caches of browsers and Electron apps, on every system.
     WindowsBrowserCache,
 }
 
 impl JunkKind {
     /// Every kind, in display order.
-    pub const ALL: [JunkKind; 28] = [
+    pub const ALL: [JunkKind; 29] = [
         JunkKind::NodeModules,
         JunkKind::RustTarget,
         JunkKind::ComposerVendor,
@@ -64,6 +67,7 @@ impl JunkKind {
         JunkKind::ComposerCache,
         JunkKind::HomebrewCache,
         JunkKind::CocoaPodsCache,
+        JunkKind::AppCache,
         JunkKind::WindowsTemp,
         JunkKind::WindowsCrashDumps,
         JunkKind::WindowsBrowserCache,
@@ -97,9 +101,10 @@ impl JunkKind {
             Self::ComposerCache => "Composer cache",
             Self::HomebrewCache => "Homebrew downloads",
             Self::CocoaPodsCache => "CocoaPods cache",
+            Self::AppCache => "App caches",
             Self::WindowsTemp => "Windows Temp cache",
             Self::WindowsCrashDumps => "Windows CrashDumps",
-            Self::WindowsBrowserCache => "App / browser GPU & code cache",
+            Self::WindowsBrowserCache => "Browser & Electron caches",
         }
     }
 
@@ -189,7 +194,7 @@ pub fn classify_dir(path: &Path, siblings: Markers, contents: Markers) -> Option
         (n, ..) if n.starts_with("cmake-build-") => OtherBuild,
         ("_cacache", ".npm", _) | ("Cache", "npm", _) | ("npm-cache", "Local", _) => NpmCache,
         ("Yarn", "Caches", _) | ("yarn", ".cache", _) | ("Cache", "Yarn", _) => YarnCache,
-        ("store", "pnpm", _) | ("store", "Cache", "pnpm") => PnpmStore,
+        ("store", "pnpm", _) | ("store", "Cache", "pnpm") | ("pnpm", "Caches", _) => PnpmStore,
         ("pip", "Caches" | ".cache", _) | ("Cache", "pip", _) => PipCache,
         ("go-build", "Caches" | ".cache" | "Local", _) | ("mod", "pkg", "go") => GoCache,
         ("caches", ".gradle", _) => GradleCache,
@@ -201,10 +206,70 @@ pub fn classify_dir(path: &Path, siblings: Markers, contents: Markers) -> Option
         ("CocoaPods", "Caches", _) => CocoaPodsCache,
         ("Temp", "Local", "AppData") | ("Temp", "Local", _) => WindowsTemp,
         ("CrashDumps", "Local", "AppData") | ("CrashDumps", "Local", _) => WindowsCrashDumps,
-        ("Code Cache" | "GPUCache" | "ShaderCache" | "GrShaderCache", ..) => WindowsBrowserCache,
+        (
+            "Code Cache" | "GPUCache" | "ShaderCache" | "GrShaderCache" | "Cache_Data"
+            | "CachedData",
+            ..,
+        ) => WindowsBrowserCache,
+        _ if is_app_cache(path) => AppCache,
         _ => return None,
     };
     Some(kind)
+}
+
+/// Folders in `~/Library/Caches` that hold the caches of several apps.
+const VENDORS: [&str; 3] = ["Google", "BraveSoftware", "Microsoft"];
+
+/// Whether `path` is the cache of one app in `~/Library/Caches`. Only folders named after an app
+/// ID and known browsers count: Apple manages its own, and an IDE keeps its Local History there.
+fn is_app_cache(path: &Path) -> bool {
+    let parts: Vec<&str> = path.iter().filter_map(|p| p.to_str()).collect();
+    match parts[..] {
+        ["/", "Users", _, "Library", "Caches", name] => {
+            matches!(name, "Codex" | "Firefox" | "Microsoft Edge")
+                || name.matches('.').count() >= 2 && !name.starts_with("com.apple.")
+        }
+        ["/", "Users", _, "Library", "Caches", vendor, name] => {
+            VENDORS.contains(&vendor) && !name.starts_with("AndroidStudio")
+        }
+        _ => false,
+    }
+}
+
+/// An app that is open: its name and its ID, such as `com.spotify.client`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApp {
+    pub name: String,
+    pub id: String,
+}
+
+/// The open app that uses the cache at `path` in the Library of a macOS user, if any.
+pub fn cache_in_use<'a>(path: &Path, open: &'a [OpenApp]) -> Option<&'a OpenApp> {
+    let mut parts = path
+        .iter()
+        .filter_map(|p| p.to_str())
+        .skip_while(|p| !matches!(*p, "Caches" | "Application Support"))
+        .skip(1);
+    let first = parts.next()?;
+    let folder = if VENDORS.contains(&first) {
+        parts.next()?
+    } else {
+        first
+    };
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let folder = words(folder);
+    open.iter().find(|app| {
+        let id = words(&app.id);
+        // `com.hnc.Discord.ShipIt` belongs to `com.hnc.Discord`.
+        let same_id = !id.is_empty() && folder.starts_with(&id);
+        let name = words(&app.name);
+        same_id || folder.iter().all(|w| name.contains(w) || id.contains(w))
+    })
 }
 
 #[cfg(test)]
@@ -316,6 +381,73 @@ mod tests {
         assert_eq!(kind("/Users/me/stuff/mod", none), None);
         assert!(JunkKind::GoCache.is_global_cache());
         assert!(!JunkKind::NodeModules.is_global_cache());
+    }
+
+    #[test]
+    fn app_caches_leave_out_apple_ides_and_unknown_folders() {
+        let app = |p: &str| {
+            let kind = kind(&format!("/Users/me/Library/{p}"), Markers::default());
+            kind == Some(JunkKind::AppCache)
+        };
+        assert!(app("Caches/com.spotify.client"));
+        assert!(app("Caches/Google/Chrome"));
+        assert!(app("Caches/Codex"));
+        for p in [
+            "Caches",
+            "Caches/Google",
+            "Caches/Google/AndroidStudio2026.1.1",
+            "Caches/JetBrains",
+            "Caches/JetBrains/IntelliJIdea2026.1",
+            "Caches/com.apple.Music",
+            "Caches/CloudKit",
+            "Caches/com.spotify.client/Data",
+            "Application Support/com.spotify.client",
+        ] {
+            assert!(!app(p), "{p}");
+        }
+        // Not the home folder of a user.
+        let none = Markers::default();
+        assert_eq!(kind("/Library/Caches/com.example.app", none), None);
+        assert_eq!(
+            kind(
+                "/Users/me/Library/Application Support/discord/Cache/Cache_Data",
+                none
+            ),
+            Some(JunkKind::WindowsBrowserCache)
+        );
+        assert!(JunkKind::AppCache.is_global_cache());
+    }
+
+    #[test]
+    fn a_cache_is_in_use_while_its_app_is_open() {
+        let open = [
+            ("Google Chrome", "com.google.Chrome"),
+            ("Discord", "com.hnc.Discord"),
+            ("Antigravity IDE", "com.google.antigravity-ide"),
+            ("Xcode", "com.apple.dt.Xcode"),
+            ("tool", ""),
+        ]
+        .map(|(name, id)| OpenApp {
+            name: name.into(),
+            id: id.into(),
+        });
+        let by = |p: &str| {
+            let path = Path::new("/Users/me/Library").join(p);
+            cache_in_use(&path, &open).map(|a| a.name.as_str())
+        };
+        assert_eq!(by("Caches/Google/Chrome"), Some("Google Chrome"));
+        assert_eq!(by("Caches/com.hnc.Discord.ShipIt"), Some("Discord"));
+        assert_eq!(
+            by("Application Support/discord/Cache/Cache_Data"),
+            Some("Discord")
+        );
+        assert_eq!(
+            by("Application Support/Antigravity IDE/CachedData"),
+            Some("Antigravity IDE")
+        );
+        assert_eq!(by("Application Support/Code/CachedData"), None);
+        assert_eq!(by("Caches/com.spotify.client"), None);
+        assert_eq!(by("Caches/BraveSoftware/Brave-Browser"), None);
     }
 
     #[test]

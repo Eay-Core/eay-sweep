@@ -54,7 +54,7 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
             t,
             IconKind::Sparkles,
             "No junk here",
-            "No build output or dependency folders were found in this folder.",
+            "No build output, dependency folders or app caches were found in this folder.",
             Vec::new(),
         );
     }
@@ -83,9 +83,9 @@ pub fn view(app: &SweepApp, r: &ScanReport, arena: &mut UiArena, t: &EayTheme) -
         t,
         &format!("{} reclaimable", format_bytes(total)),
         &format!(
-            "{} in {} kinds. Your tools recreate them on the next build or install.",
+            "{} of {}. Your tools and apps recreate them when needed.",
             plural(r.junk.len() as u64, "folder"),
-            groups.len()
+            plural(groups.len() as u64, "kind")
         ),
         Some(actions),
         list,
@@ -144,10 +144,9 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
         .content(content)
         .actions(ItemActions::new([toggle]).build(arena));
     if expanded {
-        let list_h = kit::list_height(g.items.len(), ROW_H).min(LIST_MAX_H);
         // Only visible rows are built: one group can hold thousands of folders.
         let list = ui!(arena, t =>
-            VirtualList(g.items.len(), ROW_H, list_h, SCROLL_GROUP_BASE + g.k as u64, |a: &mut UiArena, t: &EayTheme, i: usize| {
+            VirtualList(g.items.len(), ROW_H, LIST_MAX_H, SCROLL_GROUP_BASE + g.k as u64, |a: &mut UiArena, t: &EayTheme, i: usize| {
                 let idx = g.items[i];
                 let j = &r.junk[idx];
                 let checked = app.selected.contains(&j.path);
@@ -193,7 +192,7 @@ fn group(app: &SweepApp, r: &ScanReport, g: &Group, arena: &mut UiArena, t: &Eay
                         ])
                     )
                 )
-            })
+            }, overscan: 3, shrink_to_fit)
         );
         let drawer = ui!(arena, t =>
             Column(w_full, gap: t.space.xs, children: [

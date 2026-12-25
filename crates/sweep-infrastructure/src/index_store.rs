@@ -9,7 +9,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::file_index::{FileIndex, IndexNode};
 
-const MAGIC: &[u8; 8] = b"SWPIDX01";
+const MAGIC: &[u8; 8] = b"SWPIDX02";
 const NODE_BYTES: u64 = 31;
 
 /// Saves `index`. A root that is not valid Unicode is not saved.
