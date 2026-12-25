@@ -159,7 +159,7 @@ pub(super) fn sidebar(
         .shape(ImageShape::Rounded)
         .bordered(false)
         .build(arena, t);
-    let sidebar = ui!(arena, t =>
+    ui!(arena, t =>
         Sidebar(
             groups,
             id: 0x5357_4545_5001,
@@ -176,20 +176,7 @@ pub(super) fn sidebar(
             ]),
             footer: footer_node,
         )
-    );
-    // The menu is between the header and the footer. eayui 0.25 cuts it off in a low window.
-    let mut parts = std::mem::take(&mut arena.nodes[sidebar].children);
-    let menu = parts[1];
-    parts[1] = thin_scrollbar(arena, menu, SCROLL_SIDEBAR);
-    // The scrollbar goes in the padding of the sidebar, beside the entries.
-    let gutter = t.space.sm - 2.0;
-    arena.nodes[parts[1]].style.margin.right = -gutter;
-    arena.nodes[menu].style.padding.right += gutter;
-    // A new node, because layout needs children to be older than their parent.
-    let rail = div().children(parts).build(arena);
-    arena.nodes[rail].style = arena.nodes[sidebar].style.clone();
-    arena.nodes[rail].accessible = arena.nodes[sidebar].accessible.take();
-    rail
+    )
 }
 
 pub(super) fn navbar(

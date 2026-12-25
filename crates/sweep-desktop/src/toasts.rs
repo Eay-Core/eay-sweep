@@ -4,18 +4,11 @@ use crate::worker::Notice;
 use crate::{ACT_TOAST_BASE, SLOTS, SweepMsg, msg};
 use eayui_components::{ToastManager, ToastPosition, ToastSpec, ToastTone};
 use eayui_core::{EayTheme, NodeId, UiArena};
-use std::time::{Duration, Instant};
-
-/// Long enough for a toast to slide in.
-const SETTLE: Duration = Duration::from_secs(1);
 
 pub struct Toasts {
     queue: ToastManager,
     /// Ids pushed and not closed yet: action ids only carry `id % SLOTS`.
     ids: Vec<u64>,
-    /// Something is counting down or sliding out.
-    timed: bool,
-    changed: Option<Instant>,
 }
 
 impl Default for Toasts {
@@ -23,8 +16,6 @@ impl Default for Toasts {
         Self {
             queue: ToastManager::new(ToastPosition::BottomRight),
             ids: Vec::new(),
-            timed: false,
-            changed: None,
         }
     }
 }
@@ -48,9 +39,8 @@ impl Toasts {
                 spec.duration(secs as f32)
             };
             self.ids.push(self.queue.push(spec));
-            self.changed = Some(Instant::now());
         }
-        self.timed = self.queue.advance(arena, dismiss_msg);
+        self.queue.advance(arena, dismiss_msg);
         self.ids.retain(|id| self.queue.contains(*id));
     }
 
@@ -58,19 +48,10 @@ impl Toasts {
     pub fn dismiss(&mut self, slot: u64) {
         if let Some(&id) = self.ids.iter().find(|id| *id % SLOTS == slot) {
             self.queue.dismiss(id);
-            self.changed = Some(Instant::now());
         }
     }
 
     pub fn view(&self, arena: &mut UiArena, t: &EayTheme) -> Option<NodeId> {
-        let animating = arena.wants_continuous_frame;
-        let node = self.queue.view(arena, t, dismiss_msg);
-        // The queue asks for 60 frames a second while anything is shown. A toast that stays
-        // until closed doesn't move, so let the window rest once it is in place.
-        let settled = self.changed.is_none_or(|at| at.elapsed() >= SETTLE);
-        if !self.timed && settled {
-            arena.wants_continuous_frame = animating;
-        }
-        node
+        self.queue.view(arena, t, dismiss_msg)
     }
 }

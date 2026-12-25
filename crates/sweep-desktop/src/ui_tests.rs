@@ -191,37 +191,6 @@ fn the_sidebar_scrolls_in_a_low_window() {
     assert!(bottom(&ui, "Choose folder…") <= bottom(&ui, "Updates"));
 }
 
-#[test]
-fn the_scrollbar_grows_under_the_pointer_and_moves_nothing() {
-    let mut ui = TestHarness::with_size(SweepApp::new(), 1000.0, 420.0);
-    ui.render();
-    // How much of the scroller is cut off, and where an entry ends.
-    let state = |ui: &TestHarness<SweepApp>| {
-        let menu = ui
-            .arena()
-            .nodes
-            .iter()
-            .find(|n| n.style.scroll_id == Some(0x5357_4545_5003))
-            .unwrap();
-        let entry = ui.find_by_label("Overview").unwrap();
-        let entry = ui.node_bounds(entry).unwrap();
-        let bounds = menu.computed_bounds;
-        let edge = bounds.x + bounds.width;
-        let seen = menu.clip_rect.map_or(edge, |c| c.x + c.width);
-        (edge - seen, seen, entry.x + entry.width)
-    };
-    let (cut, edge, entry) = state(&ui);
-    assert!(cut > 5.0, "thin: {cut}");
-    ui.arena_mut().hovered_scrollbar = Some(0x5357_4545_5003);
-    for _ in 0..30 {
-        ui.advance(0.05);
-        ui.render();
-    }
-    let (cut, _, entry_after) = state(&ui);
-    assert!(cut < 0.5, "full width: {cut}, edge {edge}");
-    assert_eq!(entry, entry_after);
-}
-
 /// The window as pixels. `hovering`: files are held over it.
 pub fn draw(
     app: &mut SweepApp,

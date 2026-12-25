@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded `eayui` from `0.25.0` to `0.27.0`. A window that nobody can see draws nothing, and a message on screen no longer keeps the app drawing.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

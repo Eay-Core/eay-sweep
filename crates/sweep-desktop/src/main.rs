@@ -929,6 +929,7 @@ impl EayApp for SweepApp {
     }
 
     fn on_frame(&mut self, arena: &mut UiArena, _animated_theme: &EayTheme) {
+        arena.thin_scrollbars = true;
         if !self.dock_icon_set {
             self.dock_icon_set = true;
             set_macos_dock_icon();

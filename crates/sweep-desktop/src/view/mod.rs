@@ -39,15 +39,13 @@ use eayui_components::{
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../../../assets/eay-sweep-mark-256.png");
 use eayui_core::{
-    AccessRole, BoxDecoration, DecorateNode, EayTheme, FontWeight, NodeId, Rgba, Shortcut, UiArena,
-    div,
+    BoxDecoration, DecorateNode, EayTheme, FontWeight, NodeId, Rgba, Shortcut, UiArena, div,
 };
 use std::path::{Path, PathBuf};
 use sweep_domain::entities::scan_report::ScanReport;
 use sweep_domain::value_objects::byte_size::format_bytes;
 
 const SCROLL_PAGE: u64 = 1;
-const SCROLL_SIDEBAR: u64 = 0x5357_4545_5003;
 const SIDEBAR_W: f32 = 232.0;
 /// Track key of the page header, which is as wide as the page.
 const PAGE_WIDTH: u64 = 0x5357_4545_5002;
@@ -57,34 +55,6 @@ fn page_width(arena: &mut UiArena, t: &EayTheme) -> f32 {
     arena
         .watched_width(PAGE_WIDTH)
         .unwrap_or(arena.viewport_width - SIDEBAR_W - 2.0 * t.space.sm - 2.0 * t.space.lg)
-}
-
-/// Makes `node` scroll in the room it gets in a column. Its scrollbar is a thin line, and has its
-/// full width while the pointer is on it.
-/// shortcut: eayui 0.25 has no style for scrollbars, so an edge cuts most of it off. Use the style
-/// when there is one.
-fn thin_scrollbar(arena: &mut UiArena, node: NodeId, id: u64) -> NodeId {
-    /// How much of the 8 px that eayui draws the scrollbar in is cut off.
-    const CUT: f32 = 6.0;
-    let used = [arena.hovered_scrollbar, arena.active_scrollbar].contains(&Some(id));
-    let cut = arena
-        .animate_spring(id ^ 0x5342_0000_0000, if used { 0.0 } else { CUT })
-        .clamp(0.0, CUT);
-    let style = &mut arena.nodes[node].style;
-    style.clip = true;
-    style.scroll_id = Some(id);
-    style.width_full = false;
-    style.position_absolute = true;
-    style.inset = [Some(0.0), Some(-cut), Some(0.0), Some(0.0)];
-    // The content stays where it is.
-    style.padding.right += cut;
-    div()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .clip()
-        .child(node)
-        .build(arena)
 }
 
 /// Dashboard shell: sidebar navigation, navbar (breadcrumb + scan), scrolling page body.
@@ -235,8 +205,14 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             content,
         ])
     );
-    let body = thin_scrollbar(arena, body, SCROLL_PAGE);
-    let root = ui!(arena, t =>
+    let body = div()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll_y(SCROLL_PAGE)
+        .child(body)
+        .build(arena);
+    ui!(arena, t =>
         Row(w_full, h_full, pt: crate::TITLE_BAR, clip, children: [
             for layer in backdrop { layer }
             // The sidebar is a free-height card; a stretching row makes it fill the window.
@@ -350,28 +326,7 @@ pub fn root(app: &SweepApp, arena: &mut UiArena, t: &EayTheme) -> NodeId {
             }
             if let Some(toasts) = toasts { toasts }
         ])
-    );
-    show_dialog_text(arena);
-    root
-}
-
-/// The text of an [`AlertDialog`] scrolls and grows, which gives it no height in a dialog that
-/// is as high as its content.
-/// shortcut: works around eayui 0.25, remove it when the dialog there shows its text.
-fn show_dialog_text(arena: &mut UiArena) {
-    let texts: Vec<NodeId> = arena
-        .nodes
-        .iter()
-        .filter(|n| {
-            n.accessible
-                .as_ref()
-                .is_some_and(|a| a.role == AccessRole::AlertDialog)
-        })
-        .filter_map(|n| n.children.get(1).copied())
-        .collect();
-    for text in texts {
-        arena.nodes[text].style.flex_grow = 0.0;
-    }
+    )
 }
 
 /// Shown while files are held over the window.
