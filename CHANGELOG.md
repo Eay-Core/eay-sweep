@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
 ### Changed
 
 - Upgraded `eayui` from `0.25.0` to `0.28.0`. A window that nobody can see draws nothing, and a message on screen no longer keeps the app drawing.
@@ -192,7 +194,8 @@ First release: MVP Phase 1, a desktop storage manager built on eayui.
 - Junk detection doesn't yet know Windows-specific cache locations under `%LOCALAPPDATA%`.
 - There is no Windows installer yet. Building from source needs the `eayui` repository checked out next to this one.
 
-[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Eay-Core/eay-sweep/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Eay-Core/eay-sweep/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Eay-Core/eay-sweep/compare/v0.2.1...v0.3.0
