@@ -876,9 +876,9 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "eayui-components"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afa325ede364005b6224b15fb04b63df09f8088ff5930a6aaddbb583873a0384"
+checksum = "4dfc0ee8d567a8c61d826423477f42cdfbc469a98cd8fc514e7b4aa9cb3bc518"
 dependencies = [
  "eayui-core",
  "eayui-icons",
@@ -890,9 +890,9 @@ dependencies = [
 
 [[package]]
 name = "eayui-core"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d4c2af0950116b977ce4bbfb3421c4b6d4daf219dd9883434f547a5741df8bf"
+checksum = "27cbba12ba716a6a78318feb4e5acee7c6b9c4d7e9a8fd1ee097d43bbba52446"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -930,24 +930,24 @@ dependencies = [
 
 [[package]]
 name = "eayui-emoji-font"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15ab37cf90b11f07faec3937179a9970f58363e91d828f0eac4ab3bb6a682bbd"
+checksum = "45e0a1e6afda67c0db3a3a0d78d1e0dcb5c0a899e5d1e96c221a0373d4e287a9"
 
 [[package]]
 name = "eayui-icons"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28101ced0984bca2b0e6c1bfb7d7846958f803e668a6bfe003ae911cab89e924"
+checksum = "eacf8322137a3f7d254d758a7f8b04aafa45d3bc1d51e894ddd1036ecfc8febb"
 dependencies = [
  "eayui-core",
 ]
 
 [[package]]
 name = "eayui-macros"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1ebc00db8e5585aaf86d68371acab3e05680154656574f3612e4434a55dbd1e"
+checksum = "0235b88068f91404494c2005baf6f47a9238065cf58713df8d10e7a0b4e3f04c"
 dependencies = [
  "proc-macro2",
  "quote",

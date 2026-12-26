@@ -7,7 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- Upgraded `eayui` from `0.25.0` to `0.27.0`. A window that nobody can see draws nothing, and a message on screen no longer keeps the app drawing.
+- Upgraded `eayui` from `0.25.0` to `0.28.0`. A window that nobody can see draws nothing, and a message on screen no longer keeps the app drawing.
+- Screen readers read the texts in the window, not only the buttons.
+
+### Fixed
+
+- Memory grew by gigabytes while the graphics card was stuck, for example while another app kept it busy.
 
 ## [0.5.0] - 2026-12-25
 
